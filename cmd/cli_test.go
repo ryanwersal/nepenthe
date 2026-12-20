@@ -237,22 +237,33 @@ func TestCancellationStopsQueuedMutations(t *testing.T) {
 	}
 }
 
-func TestResetRefusesReplacedDirectory(t *testing.T) {
-	home := setupCLI(t)
-	path := filepath.Join(home, "cache")
-	if err := os.Symlink(home, path); err != nil {
-		t.Fatal(err)
-	}
-	st := state.State{Version: 1}
-	state.AddExclusion(&st, path, "custom", "sticky", "Example")
-	if err := state.Save(st); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := runCLI(t.Context(), "", "reset", "--force"); err == nil {
-		t.Fatal("expected a symlink error")
-	}
-	assertAbsent(t, filepath.Join(home, "mutations"))
-	if got := loadState(t); !state.IsTracked(&got, path) {
-		t.Fatal("lost the unremoved exclusion")
+func TestResetRetainsUnremovedPaths(t *testing.T) {
+	for _, name := range []string{"replaced directory", "missing interpreter"} {
+		t.Run(name, func(t *testing.T) {
+			home := setupCLI(t)
+			path := filepath.Join(home, "cache")
+			if name == "replaced directory" {
+				if err := os.Symlink(home, path); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				makeDir(t, path)
+				if err := os.WriteFile(filepath.Join(home, "tmutil"), []byte("#!/missing/interpreter\n"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			st := state.State{Version: 1}
+			state.AddExclusion(&st, path, "custom", "sticky", "Example")
+			if err := state.Save(st); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := runCLI(t.Context(), "", "reset", "--force"); err == nil {
+				t.Fatal("expected reset to fail")
+			}
+			assertAbsent(t, filepath.Join(home, "mutations"))
+			if got := loadState(t); !state.IsTracked(&got, path) {
+				t.Fatal("existing directory was marked stale")
+			}
+		})
 	}
 }

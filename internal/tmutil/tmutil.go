@@ -11,7 +11,10 @@ import (
 	"unicode/utf8"
 )
 
-var ErrNotFound = errors.New("tmutil not found — is this macOS?")
+var (
+	ErrNotFound         = errors.New("tmutil not found — is this macOS?")
+	ErrMissingDirectory = errors.New("exclusion directory no longer exists")
+)
 
 func AssertAvailable() error {
 	if _, err := exec.LookPath("tmutil"); err != nil {
@@ -39,6 +42,9 @@ func changeExclusion(ctx context.Context, action, path string) error {
 		return fmt.Errorf("unsafe directory path %q", path)
 	}
 	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%w: %q", ErrMissingDirectory, path)
+	}
 	if err != nil {
 		return err
 	}

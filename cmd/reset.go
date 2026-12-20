@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"strings"
 
 	"github.com/ryanwersal/nepenthe/internal/consent"
@@ -81,7 +80,7 @@ func (c *cli) runReset(cmd *cobra.Command, args []string) error {
 	outcomes := make([]outcome, len(st.Exclusions))
 	failed, err := c.mutate(ctx, len(st.Exclusions), func(i int) error {
 		path := st.Exclusions[i].Path
-		if err := tmutil.RemoveExclusion(ctx, path); errors.Is(err, fs.ErrNotExist) {
+		if err := tmutil.RemoveExclusion(ctx, path); errors.Is(err, tmutil.ErrMissingDirectory) {
 			outcomes[i].stale = true
 			return nil
 		} else if err != nil {
