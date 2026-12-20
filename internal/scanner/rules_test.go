@@ -13,10 +13,13 @@ func TestBuildSentinelRulesReturnsIndependentCopy(t *testing.T) {
 		t.Fatal("expected same length")
 	}
 
-	// Mutating one copy should not affect the other
 	rules1[0].Ecosystem = "MUTATED"
+	rules1[0].Sentinels[0] = "mutated"
 	if rules2[0].Ecosystem == "MUTATED" {
 		t.Error("BuildSentinelRules should return independent copies")
+	}
+	if rules2[0].Sentinels[0] == "mutated" {
+		t.Error("BuildSentinelRules should copy sentinel names")
 	}
 }
 

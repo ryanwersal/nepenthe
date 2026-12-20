@@ -1,72 +1,64 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
-	"os"
 
-	"github.com/ryanwersal/nepenthe/internal/config"
-	"github.com/ryanwersal/nepenthe/internal/scanner"
 	"github.com/spf13/cobra"
 )
 
-var (
-	logVerbose bool
-	logQuiet   bool
-	logFormat  string
-)
+type cli struct {
+	log *slog.Logger
 
-var rootCmd = &cobra.Command{
-	Use:   "nepenthe",
-	Short: "Selective forgetfulness for macOS Time Machine",
-	Long:  "Nepenthe manages Time Machine exclusions for build artifacts, caches, and other regenerable directories.",
-	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-		level := slog.LevelInfo
-		if logVerbose {
-			level = slog.LevelDebug
-		} else if logQuiet {
-			level = slog.LevelWarn
-		}
-
-		opts := &slog.HandlerOptions{Level: level}
-		var handler slog.Handler
-		switch logFormat {
-		case "json":
-			handler = slog.NewJSONHandler(os.Stderr, opts)
-		case "text":
-			handler = slog.NewTextHandler(os.Stderr, opts)
-		default:
-			return fmt.Errorf("invalid --log-format %q: must be text or json", logFormat)
-		}
-		slog.SetDefault(slog.New(handler))
-		return nil
-	},
-	RunE: func(cmd *cobra.Command, args []string) error {
-		return runTUI()
-	},
-	SilenceUsage:  true,
-	SilenceErrors: true,
+	scanDryRun         bool
+	scanSizes          bool
+	scanAcceptConsents bool
+	resetDryRun        bool
+	resetForce         bool
 }
 
-func init() {
-	rootCmd.PersistentFlags().BoolVarP(&logVerbose, "verbose", "v", false, "Enable debug logging")
-	rootCmd.PersistentFlags().BoolVarP(&logQuiet, "quiet", "q", false, "Only show warnings and errors")
-	rootCmd.PersistentFlags().StringVar(&logFormat, "log-format", "text", "Log format: text or json")
+func newRootCmd() *cobra.Command {
+	var c cli
+	var verbose, quiet bool
+	var logFormat string
+	root := &cobra.Command{
+		Use:   "nepenthe",
+		Short: "Selective forgetfulness for macOS Time Machine",
+		Long:  "Nepenthe manages Time Machine exclusions for build artifacts, caches, and other regenerable directories.",
+		Args:  cobra.NoArgs,
+		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+			opts := &slog.HandlerOptions{}
+			if verbose {
+				opts.Level = slog.LevelDebug
+			} else if quiet {
+				opts.Level = slog.LevelWarn
+			}
 
-	rootCmd.AddCommand(scanCmd)
-	rootCmd.AddCommand(statusCmd)
-	rootCmd.AddCommand(resetCmd)
-	rootCmd.AddCommand(versionCmd)
-}
-
-func Execute() error {
-	return rootCmd.Execute()
-}
-
-func enabledCategories(cfg config.Config) []scanner.Category {
-	cats := make([]scanner.Category, len(cfg.EnabledCategories))
-	for i, c := range cfg.EnabledCategories {
-		cats[i] = scanner.Category(c)
+			switch logFormat {
+			case "json":
+				c.log = slog.New(slog.NewJSONHandler(cmd.ErrOrStderr(), opts))
+			case "text":
+				c.log = slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), opts))
+			default:
+				return fmt.Errorf("invalid --log-format %q: must be text or json", logFormat)
+			}
+			return cmd.Context().Err()
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runTUI(cmd.Context())
+		},
+		SilenceUsage:  true,
+		SilenceErrors: true,
 	}
-	return cats
+	root.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "Enable debug logging")
+	root.PersistentFlags().BoolVarP(&quiet, "quiet", "q", false, "Only show warnings and errors")
+	root.PersistentFlags().StringVar(&logFormat, "log-format", "text", "Log format: text or json")
+	root.MarkFlagsMutuallyExclusive("verbose", "quiet")
+	root.AddCommand(c.scanCmd(), c.statusCmd(), c.resetCmd(), newVersionCmd())
+	return root
+}
+
+func Execute(ctx context.Context) error {
+	return newRootCmd().ExecuteContext(ctx)
 }

@@ -1,147 +1,137 @@
 package tui
 
 import (
+	"image/color"
 	"strings"
 
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/lipgloss/v2"
 )
 
-// Adaptive color palette — auto-switches for dark/light terminals.
-var (
-	colorPrimary  = lipgloss.AdaptiveColor{Dark: "#7C3AED", Light: "#6D28D9"} // violet
-	colorSelected = lipgloss.AdaptiveColor{Dark: "#FBBF24", Light: "#D97706"} // amber
-	colorExcluded = lipgloss.AdaptiveColor{Dark: "#34D399", Light: "#059669"} // emerald
-	colorDim      = lipgloss.AdaptiveColor{Dark: "#6B7280", Light: "#9CA3AF"}
-	colorCursorBg = lipgloss.AdaptiveColor{Dark: "#3A3A3A", Light: "#DCDCDC"}
-	colorBorder   = lipgloss.AdaptiveColor{Dark: "#383838", Light: "#D0D0D0"}
-	colorHeaderBg = lipgloss.AdaptiveColor{Dark: "#7C3AED", Light: "#6D28D9"}
-	colorHeaderFg = lipgloss.AdaptiveColor{Dark: "#FFFFFF", Light: "#FFFFFF"}
-	colorBody     = lipgloss.AdaptiveColor{Dark: "#E5E7EB", Light: "#1F2937"}
-	colorHelpKey  = lipgloss.AdaptiveColor{Dark: "#404040", Light: "#D4D4D4"}
-)
-
-// Shared text styles.
-var (
-	dimStyle       = lipgloss.NewStyle().Foreground(colorDim)
-	selectedStyle  = lipgloss.NewStyle().Foreground(colorSelected)
-	excludedStyle  = lipgloss.NewStyle().Foreground(colorExcluded)
-	ecosystemStyle = lipgloss.NewStyle().Foreground(colorDim).Width(24)
-	statusBarStyle = lipgloss.NewStyle().Foreground(colorBody)
-)
-
-// Header bar and tabs.
-var (
-	headerBarStyle = lipgloss.NewStyle().
-			Background(colorHeaderBg).
-			Foreground(colorHeaderFg).
-			Bold(true).
-			Padding(0, 1)
-
-	activeTabStyle = lipgloss.NewStyle().
-			Background(colorHeaderFg).
-			Foreground(colorPrimary).
-			Bold(true).
-			Padding(0, 1)
-
-	inactiveTabStyle = lipgloss.NewStyle().
-				Foreground(lipgloss.AdaptiveColor{Dark: "#A78BFA", Light: "#C4B5FD"}).
-				Padding(0, 1)
-)
-
-// Content border.
-var contentBorderStyle = lipgloss.NewStyle().
-	Border(lipgloss.RoundedBorder()).
-	BorderForeground(colorBorder)
-
-// Cursor row highlight.
-var (
-	cursorAccentStyle = lipgloss.NewStyle().Foreground(colorPrimary).Bold(true)
-)
-
-// Help key pills.
-var (
-	helpKeyStyle  = lipgloss.NewStyle().Background(colorHelpKey).Foreground(colorHeaderFg).Bold(true).Padding(0, 1)
-	helpDescStyle = lipgloss.NewStyle().Foreground(colorDim)
-)
-
-// Settings section headers.
-var sectionHeaderStyle = lipgloss.NewStyle().Foreground(colorPrimary).Bold(true)
-
-// Exclusion source tags.
-var (
-	nepentheTagStyle = lipgloss.NewStyle().
-				Background(colorExcluded).
-				Foreground(lipgloss.AdaptiveColor{Dark: "#000000", Light: "#FFFFFF"}).
-				Bold(true).
-				Padding(0, 1)
-
-	otherTagStyle = lipgloss.NewStyle().
-			Background(colorPrimary).
-			Foreground(lipgloss.AdaptiveColor{Dark: "#FFFFFF", Light: "#FFFFFF"}).
-			Bold(true).
-			Padding(0, 1)
-)
-
-// Progress bar styles — purple to match overall theme.
-var (
-	progressFillStyle = lipgloss.NewStyle().Foreground(colorPrimary)
-	progressBgStyle   = lipgloss.NewStyle().Foreground(colorDim)
-	progressPulse     = lipgloss.NewStyle().Foreground(colorPrimary)
-)
-
-// withCursorBg returns a copy of the style with the cursor background color added.
-func withCursorBg(s lipgloss.Style) lipgloss.Style {
-	return s.Background(colorCursorBg)
+type styles struct {
+	colorCursorBg      color.Color
+	dimStyle           lipgloss.Style
+	selectedStyle      lipgloss.Style
+	excludedStyle      lipgloss.Style
+	plainStyle         lipgloss.Style
+	statusBarStyle     lipgloss.Style
+	headerBarStyle     lipgloss.Style
+	activeTabStyle     lipgloss.Style
+	inactiveTabStyle   lipgloss.Style
+	contentBorderStyle lipgloss.Style
+	cursorAccentStyle  lipgloss.Style
+	helpKeyStyle       lipgloss.Style
+	helpDescStyle      lipgloss.Style
+	sectionHeaderStyle lipgloss.Style
+	nepentheTagStyle   lipgloss.Style
+	otherTagStyle      lipgloss.Style
+	progressFillStyle  lipgloss.Style
+	progressBgStyle    lipgloss.Style
+	progressPulse      lipgloss.Style
 }
 
-// padRow pads a row to full width. For cursor rows the content segments must
-// already have been rendered with cursor-bg-aware styles; this only fills the
-// remaining space with the cursor background.
-func padRow(content string, width int, isCursor bool) string {
-	cw := lipgloss.Width(content)
-	pad := width - cw
-	if pad <= 0 {
-		return content
+func newStyles(dark bool) *styles {
+	s := &styles{}
+	lightDark := lipgloss.LightDark(dark)
+	colorPrimary := lightDark(lipgloss.Color("#6D28D9"), lipgloss.Color("#7C3AED"))  // violet
+	colorSelected := lightDark(lipgloss.Color("#D97706"), lipgloss.Color("#FBBF24")) // amber
+	colorExcluded := lightDark(lipgloss.Color("#059669"), lipgloss.Color("#34D399")) // emerald
+	colorDim := lightDark(lipgloss.Color("#9CA3AF"), lipgloss.Color("#6B7280"))
+	s.colorCursorBg = lightDark(lipgloss.Color("#DCDCDC"), lipgloss.Color("#3A3A3A"))
+	colorBorder := lightDark(lipgloss.Color("#D0D0D0"), lipgloss.Color("#383838"))
+	colorHeaderBg := colorPrimary
+	colorHeaderFg := lipgloss.Color("#FFFFFF")
+	colorBody := lightDark(lipgloss.Color("#1F2937"), lipgloss.Color("#E5E7EB"))
+	colorHelpKey := lightDark(lipgloss.Color("#D4D4D4"), lipgloss.Color("#404040"))
+	s.dimStyle = lipgloss.NewStyle().Foreground(colorDim)
+	s.selectedStyle = lipgloss.NewStyle().Foreground(colorSelected)
+	s.excludedStyle = lipgloss.NewStyle().Foreground(colorExcluded)
+	s.plainStyle = lipgloss.NewStyle()
+	s.statusBarStyle = lipgloss.NewStyle().Foreground(colorBody)
+	s.headerBarStyle = lipgloss.NewStyle().
+		Background(colorHeaderBg).
+		Foreground(colorHeaderFg).
+		Bold(true).
+		Padding(0, 1)
+	s.activeTabStyle = lipgloss.NewStyle().
+		Background(colorHeaderFg).
+		Foreground(colorPrimary).
+		Bold(true).
+		Padding(0, 1)
+	s.inactiveTabStyle = lipgloss.NewStyle().
+		Foreground(lightDark(lipgloss.Color("#C4B5FD"), lipgloss.Color("#A78BFA"))).
+		Padding(0, 1)
+	s.contentBorderStyle = lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(colorBorder)
+	s.cursorAccentStyle = lipgloss.NewStyle().Foreground(colorPrimary).Bold(true)
+	s.helpKeyStyle = lipgloss.NewStyle().Background(colorHelpKey).Foreground(colorHeaderFg).Bold(true).Padding(0, 1)
+	s.helpDescStyle = lipgloss.NewStyle().Foreground(colorDim)
+	s.sectionHeaderStyle = lipgloss.NewStyle().Foreground(colorPrimary).Bold(true)
+	s.nepentheTagStyle = lipgloss.NewStyle().
+		Background(colorExcluded).
+		Foreground(lightDark(lipgloss.Color("#FFFFFF"), lipgloss.Color("#000000"))).
+		Bold(true).
+		Padding(0, 1)
+	s.otherTagStyle = lipgloss.NewStyle().
+		Background(colorPrimary).
+		Foreground(lipgloss.Color("#FFFFFF")).
+		Bold(true).
+		Padding(0, 1)
+	s.progressFillStyle = lipgloss.NewStyle().Foreground(colorPrimary)
+	s.progressBgStyle = lipgloss.NewStyle().Foreground(colorDim)
+	s.progressPulse = lipgloss.NewStyle().Foreground(colorPrimary)
+
+	return s
+}
+
+func (theme *styles) padRow(content string, width int, isCursor bool) string {
+	if width <= 0 {
+		return ""
+	}
+	if lipgloss.Width(content) > width {
+		content = theme.plainStyle.MaxWidth(width).Render(content)
 	}
 	if isCursor {
-		return content + lipgloss.NewStyle().Background(colorCursorBg).Render(strings.Repeat(" ", pad))
+		if pad := width - lipgloss.Width(content); pad > 0 {
+			content += theme.plainStyle.Background(theme.colorCursorBg).Render(strings.Repeat(" ", pad))
+		}
 	}
 	return content
 }
 
 // renderProgressBar renders a determinate progress bar: ████████░░░░
-func renderProgressBar(width, current, total int) string {
-	if total <= 0 {
-		return progressBgStyle.Render(strings.Repeat("░", width))
+func (theme *styles) renderProgressBar(width, current, total int) string {
+	if width <= 0 {
+		return ""
 	}
-	filled := width * current / total
-	if filled > width {
-		filled = width
+	if total <= 0 || current <= 0 {
+		return theme.progressBgStyle.Render(strings.Repeat("░", width))
 	}
+	filled := int(float64(width) * float64(min(current, total)) / float64(total))
 	empty := width - filled
-	return progressFillStyle.Render(strings.Repeat("█", filled)) +
-		progressBgStyle.Render(strings.Repeat("░", empty))
+	return theme.progressFillStyle.Render(strings.Repeat("█", filled)) +
+		theme.progressBgStyle.Render(strings.Repeat("░", empty))
 }
 
 // renderIndeterminateBar renders a pulsing bar that bounces back and forth.
-func renderIndeterminateBar(width, tick int) string {
-	pulseWidth := 4
-	if pulseWidth > width {
-		pulseWidth = width
+func (theme *styles) renderIndeterminateBar(width, tick int) string {
+	if width <= 0 {
+		return ""
 	}
+	pulseWidth := min(4, width)
 	// Bounce: tick moves from 0..range, then back
 	span := width - pulseWidth
 	if span <= 0 {
-		return progressPulse.Render(strings.Repeat("━", width))
+		return theme.progressPulse.Render(strings.Repeat("━", width))
 	}
-	pos := tick % (span * 2)
+	pos := max(tick, 0) % (span * 2)
 	if pos >= span {
 		pos = span*2 - pos
 	}
 
 	var b strings.Builder
-	b.WriteString(progressBgStyle.Render(strings.Repeat("─", pos)))
-	b.WriteString(progressPulse.Render(strings.Repeat("━", pulseWidth)))
-	b.WriteString(progressBgStyle.Render(strings.Repeat("─", span-pos)))
+	b.WriteString(theme.progressBgStyle.Render(strings.Repeat("─", pos)))
+	b.WriteString(theme.progressPulse.Render(strings.Repeat("━", pulseWidth)))
+	b.WriteString(theme.progressBgStyle.Render(strings.Repeat("─", span-pos)))
 	return b.String()
 }

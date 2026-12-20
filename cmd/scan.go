@@ -1,11 +1,11 @@
 package cmd
 
 import (
+	"bufio"
+	"context"
 	"fmt"
-	"log/slog"
-	"os"
+	"io"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/ryanwersal/nepenthe/internal/config"
@@ -15,205 +15,145 @@ import (
 	"github.com/ryanwersal/nepenthe/internal/state"
 	"github.com/ryanwersal/nepenthe/internal/tmutil"
 	"github.com/spf13/cobra"
-	"golang.org/x/sync/errgroup"
 )
 
-var (
-	scanDryRun bool
-	scanSizes  bool
-	scanAcceptConsents bool
-)
-
-var scanCmd = &cobra.Command{
-	Use:   "scan",
-	Short: "Scan for excludable directories and apply exclusions",
-	RunE:  runScan,
+func (c *cli) scanCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "scan",
+		Short: "Scan for excludable directories and apply exclusions",
+		Args:  cobra.NoArgs,
+		RunE:  c.runScan,
+	}
+	cmd.Flags().BoolVar(&c.scanDryRun, "dry-run", false, "Preview candidates without prompting or making changes")
+	cmd.Flags().BoolVar(&c.scanSizes, "sizes", false, "Measure and display directory sizes (slower)")
+	cmd.Flags().BoolVar(&c.scanAcceptConsents, "accept-consents", false, "Accept all categories for this scan without prompting")
+	return cmd
 }
 
-func init() {
-	scanCmd.Flags().BoolVar(&scanDryRun, "dry-run", false, "Preview only, no changes")
-	scanCmd.Flags().BoolVar(&scanSizes, "sizes", false, "Measure directory sizes (slower)")
-	scanCmd.Flags().BoolVar(&scanAcceptConsents, "accept-consents", false, "Skip consent prompts")
-}
-
-func runScan(cmd *cobra.Command, args []string) error {
-	scanStart := time.Now()
-
+func (c *cli) runScan(cmd *cobra.Command, args []string) error {
+	start := time.Now()
+	ctx := cmd.Context()
 	if err := tmutil.AssertAvailable(); err != nil {
 		return err
 	}
-
 	cfg, err := config.Load()
 	if err != nil {
 		return fmt.Errorf("loading config: %w", err)
 	}
-
-	// Build rules
-	rules := scanner.BuildSentinelRules()
-
-	// Convert custom fixed paths
-	var customFixed []scanner.FixedPathRule
-	for _, cf := range cfg.CustomFixedPaths {
-		customFixed = append(customFixed, scanner.FixedPathRule{
-			Path:      cf.Path,
-			Ecosystem: cf.Ecosystem,
-			Category:  scanner.CategoryCustom,
-		})
-	}
-
-	slog.Info("config loaded",
-		"roots", len(cfg.Roots),
-		"rules", len(rules),
-		"categories", cfg.EnabledCategories,
-	)
-
-	ctx := cmd.Context()
-	slog.Info("scan started")
-
-	// Run sentinel scan
-	sentinelResults := scanner.ScanSentinelRules(ctx, scanner.WalkOptions{
-		Roots: cfg.Roots,
-		Rules: rules,
-	})
-
-	for _, r := range sentinelResults {
-		slog.Debug("sentinel match", "path", r.Path, "ecosystem", r.Ecosystem)
-	}
-
-	// Run fixed-path scan
-	fixedResults, err := scanner.ScanFixedPaths(ctx, enabledCategories(cfg), customFixed)
+	results, err := c.discover(ctx, cfg)
 	if err != nil {
-		return fmt.Errorf("scanning fixed paths: %w", err)
+		return err
 	}
 
-	for _, r := range fixedResults {
-		slog.Debug("fixed path match", "path", r.Path, "ecosystem", r.Ecosystem)
+	found := len(results)
+	results, err = c.candidates(ctx, results, cfg, cmd.OutOrStdout())
+	if err != nil {
+		return err
 	}
-
-	// Combine results
-	results := make([]scanner.ScanResult, 0, len(sentinelResults)+len(fixedResults))
-	results = append(results, sentinelResults...)
-	results = append(results, fixedResults...)
-
-	slog.Info("scan complete", "found", len(results), "elapsed", time.Since(scanStart))
-
-	// Filter by consent
-	if !scanAcceptConsents {
-		var filtered []scanner.ScanResult
-		for _, r := range results {
-			if r.Category == scanner.CategoryDependencies || r.Category == scanner.CategoryCustom {
-				filtered = append(filtered, r)
-				continue
-			}
-			ok, err := consent.CheckCategoryConsent(string(r.Category), cfg, os.Stdout)
-			if err != nil {
-				return err
-			}
-			if ok {
-				filtered = append(filtered, r)
-			}
-		}
-		results = filtered
-	}
-
-	// Measure sizes if requested
-	if scanSizes || scanDryRun {
-		slog.Info("measuring sizes")
+	if c.scanSizes || c.scanDryRun {
+		c.log.Info("measuring sizes")
 		results = scanner.MeasureSizes(ctx, results)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := printScanTable(cmd.OutOrStdout(), results); err != nil {
+			return err
+		}
+	}
+	if c.scanDryRun {
+		return ctx.Err()
 	}
 
-	// Dry run: print table and exit
-	if scanDryRun {
-		printScanTable(results)
-		return nil
+	unlock, err := state.Lock()
+	if err != nil {
+		return fmt.Errorf("locking state: %w", err)
 	}
-
-	// Apply exclusions
+	defer unlock()
 	st, err := state.Load()
 	if err != nil {
 		return fmt.Errorf("loading state: %w", err)
 	}
 
-	type exclusionResult struct {
-		path      string
-		category  string
-		typ       string
-		ecosystem string
-	}
-
-	var (
-		skipped int
-		mu      sync.Mutex
-	)
-	var successes []exclusionResult
-	var failed int
-
-	slog.Info("applying exclusions", "count", len(results))
-
-	g := new(errgroup.Group)
-	g.SetLimit(16)
-
-	for _, r := range results {
-		if r.IsExcluded {
-			slog.Debug("exclusion skipped", "path", r.Path, "reason", "already excluded")
-			skipped++
-			continue
+	c.log.Info("applying exclusions", "count", len(results))
+	added := make([]bool, len(results))
+	failed, err := c.mutate(ctx, len(results), func(i int) error {
+		r := results[i]
+		// Discovery can race with other tools and doesn't report failed lookups.
+		excluded, err := tmutil.IsExcluded(ctx, r.Path)
+		if err != nil {
+			return fmt.Errorf("checking exclusion for %q: %w", r.Path, err)
 		}
-		g.Go(func() error {
-			if err := tmutil.AddExclusion(r.Path); err != nil {
-				mu.Lock()
-				failed++
-				mu.Unlock()
-				slog.Warn("exclusion failed", "path", r.Path, "err", err)
-				return nil
-			}
-			slog.Info("exclusion applied", "path", r.Path, "category", r.Category, "ecosystem", r.Ecosystem)
-			mu.Lock()
-			successes = append(successes, exclusionResult{r.Path, string(r.Category), r.Type, r.Ecosystem})
-			mu.Unlock()
+		if excluded {
 			return nil
-		})
+		}
+		if err := tmutil.AddExclusion(ctx, r.Path); err != nil {
+			return fmt.Errorf("adding exclusion for %q: %w", r.Path, err)
+		}
+		added[i] = true
+		c.log.Info("exclusion applied", "path", r.Path, "category", r.Category, "ecosystem", r.Ecosystem)
+		return nil
+	})
+
+	applied := 0
+	for i, r := range results {
+		if added[i] {
+			state.AddExclusion(&st, r.Path, string(r.Category), r.Type, r.Ecosystem)
+			applied++
+		}
 	}
-	_ = g.Wait()
-
-	for _, s := range successes {
-		state.AddExclusion(&st, s.path, s.category, s.typ, s.ecosystem)
-	}
-
-	if err := state.Save(st); err != nil {
-		return fmt.Errorf("saving state: %w", err)
-	}
-
-	applied := len(successes)
-	slog.Info("scan finished",
-		"applied", applied,
-		"failed", failed,
-		"skipped", skipped,
-		"elapsed", time.Since(scanStart),
-	)
-
-	return nil
+	c.log.Info("scan finished", "applied", applied, "failed", failed,
+		"skipped", found-applied-failed, "elapsed", time.Since(start))
+	return saveChanges(st, applied, err)
 }
 
-func printScanTable(results []scanner.ScanResult) {
-	if len(results) == 0 {
-		fmt.Println("No directories found.")
-		return
+func (c *cli) candidates(ctx context.Context, results []scanner.ScanResult, cfg config.Config, w io.Writer) ([]scanner.ScanResult, error) {
+	if cfg.Consent.Categories == nil {
+		cfg.Consent.Categories = make(map[string]bool)
 	}
-
-	// Header
-	fmt.Printf("%-50s %-24s %10s %10s\n", "Path", "Ecosystem", "Size", "Files")
-	fmt.Println(strings.Repeat("─", 98))
-
-	var totalSize int64
-	var totalFiles int64
+	candidates := results[:0]
 	for _, r := range results {
-		path := r.Path
-		if len(path) > 48 {
-			path = "…" + path[len(path)-47:]
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-		sizeStr := ""
-		filesStr := ""
+		if r.IsExcluded {
+			continue
+		}
+		if !c.scanAcceptConsents && r.Category != scanner.CategoryDependencies && r.Category != scanner.CategoryCustom {
+			category := string(r.Category)
+			allowed, known := cfg.Consent.Categories[category]
+			if !known && !c.scanDryRun {
+				var err error
+				allowed, err = consent.CheckCategoryConsent(category, cfg, w)
+				if err != nil {
+					return nil, fmt.Errorf("checking consent for %s: %w", category, err)
+				}
+				cfg.Consent.Categories[category] = allowed
+			}
+			if !allowed && (known || !c.scanDryRun) {
+				continue
+			}
+		}
+		candidates = append(candidates, r)
+	}
+	return candidates, ctx.Err()
+}
+
+func printScanTable(out io.Writer, results []scanner.ScanResult) error {
+	if len(results) == 0 {
+		_, err := fmt.Fprintln(out, "No directories found.")
+		return err
+	}
+	w := bufio.NewWriter(out)
+	_, _ = fmt.Fprintf(w, "%-50s %-24s %10s %10s\n", "Path", "Ecosystem", "Size", "Files")
+	_, _ = fmt.Fprintln(w, strings.Repeat("─", 98))
+
+	var totalSize, totalFiles int64
+	for _, r := range results {
+		path := []rune(format.TerminalText(r.Path))
+		if len(path) > 48 {
+			path = append([]rune("…"), path[len(path)-47:]...)
+		}
+		sizeStr, filesStr := "", ""
 		if r.SizeBytes > 0 {
 			sizeStr = format.Bytes(r.SizeBytes)
 			totalSize += r.SizeBytes
@@ -222,10 +162,11 @@ func printScanTable(results []scanner.ScanResult) {
 			filesStr = format.Count(r.FileCount)
 			totalFiles += r.FileCount
 		}
-		fmt.Printf("%-50s %-24s %10s %10s\n", path, r.Ecosystem, sizeStr, filesStr)
+		_, _ = fmt.Fprintf(w, "%-50s %-24s %10s %10s\n", string(path), format.TerminalText(r.Ecosystem), sizeStr, filesStr)
 	}
 
-	fmt.Println(strings.Repeat("─", 98))
-	fmt.Printf("Total: %d directories %44s %10s\n",
+	_, _ = fmt.Fprintln(w, strings.Repeat("─", 98))
+	_, _ = fmt.Fprintf(w, "Total: %d directories %44s %10s\n",
 		len(results), format.Bytes(totalSize), format.Count(totalFiles))
+	return w.Flush()
 }

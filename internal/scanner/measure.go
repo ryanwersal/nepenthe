@@ -2,36 +2,18 @@ package scanner
 
 import (
 	"context"
-	"io/fs"
-	"os/exec"
+	"maps"
+	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
-	"strings"
-
-	"golang.org/x/sync/errgroup"
+	"syscall"
 )
 
-func measureConcurrency() int {
-	return max(1, runtime.NumCPU()/4)
-}
-
 func MeasureSizes(ctx context.Context, results []ScanResult) []ScanResult {
-	concurrency := measureConcurrency()
-	g, ctx := errgroup.WithContext(ctx)
-	g.SetLimit(concurrency)
-
-	for i := range results {
-		g.Go(func() error {
-			size, _ := measureDU(ctx, results[i].Path)
-			results[i].SizeBytes = size
-
-			count, _ := measureFileCount(results[i].Path)
-			results[i].FileCount = count
-			return nil
-		})
-	}
-	_ = g.Wait()
+	MeasureSizesStream(ctx, results, func(m SizeMeasurement) {
+		results[m.Index].SizeBytes = m.SizeBytes
+		results[m.Index].FileCount = m.FileCount
+	})
 	return results
 }
 
@@ -42,54 +24,84 @@ type SizeMeasurement struct {
 	FileCount int64
 }
 
-// MeasureSizesStream measures sizes concurrently and calls onMeasured for each
-// result as it completes. This allows progressive UI updates.
+// MeasureSizesStream measures each path once and reports every original index
+// serially as measurements finish. Cancellation leaves unfinished indices alone.
 func MeasureSizesStream(ctx context.Context, results []ScanResult, onMeasured func(SizeMeasurement)) {
-	concurrency := measureConcurrency()
-	g, ctx := errgroup.WithContext(ctx)
-	g.SetLimit(concurrency)
-
+	if onMeasured == nil {
+		return
+	}
+	indices := make(map[string][]int)
 	for i := range results {
-		g.Go(func() error {
-			size, _ := measureDU(ctx, results[i].Path)
-			count, _ := measureFileCount(results[i].Path)
-			onMeasured(SizeMeasurement{
-				Index:     i,
-				SizeBytes: size,
-				FileCount: count,
-			})
-			return nil
+		if ctx.Err() != nil {
+			return
+		}
+		path := absolutePath(results[i].Path)
+		indices[path] = append(indices[path], i)
+	}
+
+	type measurement struct {
+		indices []int
+		size    int64
+		count   int64
+	}
+	limit := min(len(indices), 4, max(1, runtime.GOMAXPROCS(0)/4))
+	runWorkers(ctx, limit, maps.Keys(indices), func(path string) measurement {
+		size, count := measureDirectory(ctx, path)
+		return measurement{indices[path], size, count}
+	}, func(m measurement) {
+		for _, i := range m.indices {
+			if ctx.Err() != nil {
+				return
+			}
+			onMeasured(SizeMeasurement{Index: i, SizeBytes: m.size, FileCount: m.count})
+		}
+	})
+}
+
+func measureDirectory(ctx context.Context, path string) (int64, int64) {
+	root, err := os.Lstat(path)
+	if err != nil || !root.IsDir() {
+		return 0, 0
+	}
+
+	// Match du's disk usage for sparse files and hard links. Each non-directory
+	// entry contributes to the file count, but shared blocks count only once.
+	type fileID struct {
+		device uint64
+		inode  uint64
+	}
+	links := make(map[fileID]bool)
+	var size, count int64
+	account := func(info os.FileInfo) {
+		stat := info.Sys().(*syscall.Stat_t)
+		if !info.IsDir() {
+			count++
+			if stat.Nlink > 1 {
+				id := fileID{uint64(stat.Dev), stat.Ino}
+				if links[id] {
+					return
+				}
+				links[id] = true
+			}
+		}
+		size += stat.Blocks * 512
+	}
+
+	account(root)
+	pending := []string{path}
+	for len(pending) > 0 && ctx.Err() == nil {
+		dir := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		_ = readDir(ctx, dir, func(entry os.DirEntry) {
+			info, err := entry.Info()
+			if err != nil {
+				return
+			}
+			account(info)
+			if info.IsDir() {
+				pending = append(pending, filepath.Join(dir, entry.Name()))
+			}
 		})
 	}
-	_ = g.Wait()
-}
-
-func measureDU(ctx context.Context, path string) (int64, error) {
-	out, err := exec.CommandContext(ctx, "du", "-sk", path).Output()
-	if err != nil {
-		return 0, err
-	}
-	fields := strings.Fields(string(out))
-	if len(fields) == 0 {
-		return 0, nil
-	}
-	kb, err := strconv.ParseInt(fields[0], 10, 64)
-	if err != nil {
-		return 0, err
-	}
-	return kb * 1024, nil
-}
-
-func measureFileCount(path string) (int64, error) {
-	var count int64
-	err := filepath.WalkDir(path, func(_ string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil // skip entries we can't read
-		}
-		if !d.IsDir() {
-			count++
-		}
-		return nil
-	})
-	return count, err
+	return size, count
 }

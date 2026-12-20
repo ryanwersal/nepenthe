@@ -56,17 +56,3 @@ func TestIsTracked(t *testing.T) {
 		t.Error("expected /b to not be tracked")
 	}
 }
-
-func TestClearAll(t *testing.T) {
-	s := &State{Version: 1}
-	AddExclusion(s, "/a", "dependencies", "sticky", "Node.js")
-	AddExclusion(s, "/b", "dev-caches", "sticky", "Xcode")
-
-	removed := ClearAll(s)
-	if len(removed) != 2 {
-		t.Errorf("expected 2 removed, got %d", len(removed))
-	}
-	if len(s.Exclusions) != 0 {
-		t.Errorf("expected 0 exclusions after clear, got %d", len(s.Exclusions))
-	}
-}

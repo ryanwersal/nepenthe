@@ -4,11 +4,15 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/ryanwersal/nepenthe/internal/config/files"
+	"github.com/ryanwersal/nepenthe/internal/scanner"
 )
 
 type Config struct {
@@ -28,26 +32,14 @@ type Consent struct {
 	Categories map[string]bool `toml:"categories"`
 }
 
-func configDir() (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", fmt.Errorf("resolving home directory: %w", err)
-	}
-	return filepath.Join(home, ".config", "nepenthe"), nil
-}
-
 func ConfigPath() (string, error) {
-	dir, err := configDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(dir, "config.toml"), nil
+	return files.Path("config.toml")
 }
 
 func DefaultConfig() (Config, error) {
-	home, err := os.UserHomeDir()
+	home, err := files.HomeDir()
 	if err != nil {
-		return Config{}, fmt.Errorf("resolving home directory: %w", err)
+		return Config{}, err
 	}
 	return Config{
 		Roots:             []string{home},
@@ -56,90 +48,131 @@ func DefaultConfig() (Config, error) {
 }
 
 func Load() (Config, error) {
+	path, err := ConfigPath()
+	if err != nil {
+		return Config{}, err
+	}
+	return load(path)
+}
+
+func load(path string) (Config, error) {
 	cfg, err := DefaultConfig()
 	if err != nil {
 		return Config{}, err
 	}
-
-	cfgPath, err := ConfigPath()
+	data, err := files.Read(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return cfg, nil
+	}
 	if err != nil {
 		return Config{}, err
 	}
 
-	data, err := os.ReadFile(cfgPath)
+	// Decode over defaults so an explicit enabledCategories = [] stays empty.
+	meta, err := toml.Decode(string(data), &cfg)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return cfg, nil
+		return Config{}, fmt.Errorf("decoding %s: %w", path, err)
+	}
+	if unknown := meta.Undecoded(); len(unknown) > 0 {
+		return Config{}, fmt.Errorf("unknown key %q in %s", unknown[0], path)
+	}
+	if err := cfg.normalize(); err != nil {
+		return Config{}, fmt.Errorf("invalid %s: %w", path, err)
+	}
+	return cfg, nil
+}
+
+func normalizePath(path string) (string, error) {
+	if path == "~" || strings.HasPrefix(path, "~/") {
+		home, err := files.HomeDir()
+		if err != nil {
+			return "", err
 		}
-		return cfg, err
+		path = filepath.Join(home, strings.TrimPrefix(path, "~"))
 	}
+	if !filepath.IsAbs(path) || strings.ContainsRune(path, 0) || !utf8.ValidString(path) {
+		return "", fmt.Errorf("expected an absolute or home-relative path, got %q", path)
+	}
+	return filepath.Clean(path), nil
+}
 
-	var fileCfg Config
-	if _, err := toml.Decode(string(data), &fileCfg); err != nil {
-		return cfg, err
+func (cfg *Config) normalize() error {
+	if len(cfg.Roots) == 0 {
+		return errors.New("at least one scan root is required")
 	}
+	for i, root := range cfg.Roots {
+		path, err := normalizePath(root)
+		if err != nil {
+			return fmt.Errorf("roots[%d]: %w", i, err)
+		}
+		cfg.Roots[i] = path
+	}
+	for i, custom := range cfg.CustomFixedPaths {
+		path, err := normalizePath(custom.Path)
+		if err != nil {
+			return fmt.Errorf("customFixedPaths[%d]: %w", i, err)
+		}
+		if path == "/" {
+			return errors.New("cannot exclude the filesystem root")
+		}
+		cfg.CustomFixedPaths[i].Path = path
+	}
+	for _, category := range cfg.EnabledCategories {
+		if !slices.Contains(scanner.AllCategories, scanner.Category(category)) {
+			return fmt.Errorf("unknown category %q", category)
+		}
+	}
+	for category := range cfg.Consent.Categories {
+		if !slices.Contains(scanner.AllCategories, scanner.Category(category)) {
+			return fmt.Errorf("unknown consent category %q", category)
+		}
+	}
+	return nil
+}
 
-	// Merge: file values override defaults where present
-	if len(fileCfg.Roots) > 0 {
-		cfg.Roots = fileCfg.Roots
+func update(change func(*Config) bool) (Config, error) {
+	path, err := ConfigPath()
+	if err != nil {
+		return Config{}, err
 	}
-	if len(fileCfg.EnabledCategories) > 0 {
-		cfg.EnabledCategories = fileCfg.EnabledCategories
+	unlock, err := files.Lock(path, false)
+	if err != nil {
+		return Config{}, err
 	}
-	if len(fileCfg.CustomFixedPaths) > 0 {
-		cfg.CustomFixedPaths = fileCfg.CustomFixedPaths
-	}
-	if len(fileCfg.Consent.Categories) > 0 {
-		cfg.Consent.Categories = fileCfg.Consent.Categories
-	}
+	defer unlock()
 
+	cfg, err := load(path)
+	if err != nil {
+		return Config{}, err
+	}
+	if !change(&cfg) {
+		return cfg, nil
+	}
+	if err := cfg.normalize(); err != nil {
+		return Config{}, err
+	}
+	data, err := toml.Marshal(cfg)
+	if err != nil {
+		return Config{}, fmt.Errorf("encoding %s: %w", path, err)
+	}
+	if err := files.WriteAtomic(path, data); err != nil {
+		return Config{}, err
+	}
 	return cfg, nil
 }
 
 func SaveConsent(category string, value bool) error {
-	cfg, err := Load()
-	if err != nil {
-		return err
-	}
-
-	if cfg.Consent.Categories == nil {
-		cfg.Consent.Categories = make(map[string]bool)
-	}
-	cfg.Consent.Categories[category] = value
-
-	return saveConfig(cfg)
-}
-
-func saveConfig(cfg Config) error {
-	dir, err := configDir()
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-
-	cfgPath, err := ConfigPath()
-	if err != nil {
-		return err
-	}
-
-	tmp := cfgPath + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
-	if err != nil {
-		return err
-	}
-
-	if err := toml.NewEncoder(f).Encode(cfg); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return os.Rename(tmp, cfgPath)
+	_, err := update(func(cfg *Config) bool {
+		if old, ok := cfg.Consent.Categories[category]; ok && old == value {
+			return false
+		}
+		if cfg.Consent.Categories == nil {
+			cfg.Consent.Categories = make(map[string]bool)
+		}
+		cfg.Consent.Categories[category] = value
+		return true
+	})
+	return err
 }
 
 func CategoryEnabled(cfg Config, category string) bool {
@@ -147,78 +180,64 @@ func CategoryEnabled(cfg Config, category string) bool {
 }
 
 func ToggleCategory(category string) (Config, error) {
-	cfg, err := Load()
-	if err != nil {
-		return cfg, err
-	}
-	found := false
-	for i, c := range cfg.EnabledCategories {
-		if c == category {
-			cfg.EnabledCategories = append(cfg.EnabledCategories[:i], cfg.EnabledCategories[i+1:]...)
-			found = true
-			break
+	return update(func(cfg *Config) bool {
+		if CategoryEnabled(*cfg, category) {
+			cfg.EnabledCategories = slices.DeleteFunc(cfg.EnabledCategories, func(c string) bool { return c == category })
+		} else {
+			cfg.EnabledCategories = append(cfg.EnabledCategories, category)
 		}
-	}
-	if !found {
-		cfg.EnabledCategories = append(cfg.EnabledCategories, category)
-	}
-	return cfg, saveConfig(cfg)
+		return true
+	})
 }
 
 func AddRoot(root string) (Config, error) {
-	cfg, err := Load()
+	path, err := normalizePath(root)
 	if err != nil {
-		return cfg, err
+		return Config{}, err
 	}
-	for _, r := range cfg.Roots {
-		if r == root {
-			return cfg, nil
+	return update(func(cfg *Config) bool {
+		if slices.Contains(cfg.Roots, path) {
+			return false
 		}
-	}
-	cfg.Roots = append(cfg.Roots, root)
-	return cfg, saveConfig(cfg)
+		cfg.Roots = append(cfg.Roots, path)
+		return true
+	})
 }
 
 func RemoveRoot(root string) (Config, error) {
-	cfg, err := Load()
+	path, err := normalizePath(root)
 	if err != nil {
-		return cfg, err
+		return Config{}, err
 	}
-	if len(cfg.Roots) <= 1 {
-		return cfg, fmt.Errorf("cannot remove last root")
-	}
-	for i, r := range cfg.Roots {
-		if r == root {
-			cfg.Roots = append(cfg.Roots[:i], cfg.Roots[i+1:]...)
-			break
-		}
-	}
-	return cfg, saveConfig(cfg)
+	return update(func(cfg *Config) bool {
+		n := len(cfg.Roots)
+		cfg.Roots = slices.DeleteFunc(cfg.Roots, func(r string) bool { return r == path })
+		return len(cfg.Roots) != n
+	})
 }
 
 func AddCustomFixedPath(path, ecosystem string) (Config, error) {
-	cfg, err := Load()
+	path, err := normalizePath(path)
 	if err != nil {
-		return cfg, err
+		return Config{}, err
 	}
-	cfg.CustomFixedPaths = append(cfg.CustomFixedPaths, CustomFixedPath{
-		Path:      path,
-		Ecosystem: ecosystem,
+	return update(func(cfg *Config) bool {
+		if slices.ContainsFunc(cfg.CustomFixedPaths, func(p CustomFixedPath) bool { return p.Path == path }) {
+			return false
+		}
+		cfg.CustomFixedPaths = append(cfg.CustomFixedPaths, CustomFixedPath{Path: path, Ecosystem: ecosystem})
+		return true
 	})
-	return cfg, saveConfig(cfg)
 }
 
 func RemoveCustomFixedPath(path string) (Config, error) {
-	cfg, err := Load()
+	path, err := normalizePath(path)
 	if err != nil {
-		return cfg, err
+		return Config{}, err
 	}
-	for i, cf := range cfg.CustomFixedPaths {
-		if cf.Path == path {
-			cfg.CustomFixedPaths = append(cfg.CustomFixedPaths[:i], cfg.CustomFixedPaths[i+1:]...)
-			break
-		}
-	}
-	return cfg, saveConfig(cfg)
+	return update(func(cfg *Config) bool {
+		n := len(cfg.CustomFixedPaths)
+		cfg.CustomFixedPaths = slices.DeleteFunc(cfg.CustomFixedPaths, func(p CustomFixedPath) bool { return p.Path == path })
+		return len(cfg.CustomFixedPaths) != n
+	})
 }
-

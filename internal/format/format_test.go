@@ -47,27 +47,15 @@ func TestCount(t *testing.T) {
 	}
 }
 
-func TestInterval(t *testing.T) {
-	tests := []struct {
-		input int
-		want  string
-	}{
-		{0, "0s"},
-		{30, "30s"},
-		{59, "59s"},
-		{60, "1m"},
-		{120, "2m"},
-		{3599, "59m"},
-		{3600, "1h"},
-		{7200, "2h"},
-		{86399, "23h"},
-		{86400, "1d"},
-		{172800, "2d"},
-	}
-	for _, tt := range tests {
-		got := Interval(tt.input)
-		if got != tt.want {
-			t.Errorf("Interval(%d) = %q, want %q", tt.input, got, tt.want)
+func TestTerminalText(t *testing.T) {
+	for _, tt := range []struct{ input, want string }{
+		{"目录/e\u0301/👩‍💻", "目录/e\u0301/👩‍💻"},
+		{"a\x00\t\n\r\x1b\x7f\u009bb", "a�������b"},
+		{"\u2028\u2029\u202e\u2066", "����"},
+		{"a\xffb", "a�b"},
+	} {
+		if got := TerminalText(tt.input); got != tt.want {
+			t.Errorf("TerminalText(%q) = %q, want %q", tt.input, got, tt.want)
 		}
 	}
 }

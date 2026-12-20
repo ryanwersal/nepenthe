@@ -1,11 +1,10 @@
 package tui
 
 import (
-	"fmt"
 	"strings"
 
-	"github.com/charmbracelet/lipgloss"
 	"github.com/ryanwersal/nepenthe/internal/config"
+	"github.com/ryanwersal/nepenthe/internal/format"
 	"github.com/ryanwersal/nepenthe/internal/scanner"
 )
 
@@ -108,95 +107,30 @@ func firstSelectableIndex(items []settingsItem) int {
 	return 0
 }
 
-func renderSettingsView(items []settingsItem, cursor int, width, height int) string {
-	if len(items) == 0 {
-		return dimStyle.Render("  No settings...")
-	}
-
-	listHeight := height - 6
-	if listHeight < 1 {
-		listHeight = 1
-	}
-
-	start := 0
-	if cursor >= listHeight {
-		start = cursor - listHeight + 1
-	}
-	end := start + listHeight
-	if end > len(items) {
-		end = len(items)
-	}
-
-	var b strings.Builder
-	for i := start; i < end; i++ {
+func (theme *styles) renderSettingsView(items []settingsItem, cursor int, width, height int) string {
+	return theme.renderList(len(items), cursor, width, height, "  No settings...", func(i int, row listRow) string {
 		item := items[i]
-		isCursor := i == cursor
-
-		// Pick cursor-bg-aware styles when this is the cursor row
-		dim := dimStyle
-		exc := excludedStyle
-		accent := cursorAccentStyle
-		text := lipgloss.NewStyle()
-		if isCursor {
-			dim = withCursorBg(dim)
-			exc = withCursorBg(exc)
-			accent = withCursorBg(accent)
-			text = withCursorBg(text)
+		label := format.TerminalText(item.Label)
+		if item.Kind == settingsHeader {
+			return "  " + theme.sectionHeaderStyle.Render(label)
 		}
 
+		prefix := row.marker() + "  "
 		switch item.Kind {
-		case settingsHeader:
-			content := "  " + sectionHeaderStyle.Render(item.Label)
-			b.WriteString(padRow(content, width, false))
-
 		case settingsToggle:
-			check := dim.Render("○")
 			if item.Enabled {
-				check = exc.Render("◉")
-			}
-			label := fmt.Sprintf("%s — %s", scanner.Category(item.Value), item.Label)
-			if isCursor {
-				content := fmt.Sprintf(" %s   %s %s", accent.Render("▎"), check, text.Render(label))
-				b.WriteString(padRow(content, width, true))
+				prefix += row.render(theme.excludedStyle, "◉ ")
 			} else {
-				content := fmt.Sprintf("     %s %s", check, label)
-				b.WriteString(padRow(content, width, false))
+				prefix += row.render(theme.dimStyle, "○ ")
 			}
-
+			label = format.TerminalText(item.Value) + " — " + label
 		case settingsPath:
-			if isCursor {
-				content := fmt.Sprintf(" %s   %s", accent.Render("▎"), text.Render(item.Label))
-				b.WriteString(padRow(content, width, true))
-			} else {
-				content := fmt.Sprintf("     %s", item.Label)
-				b.WriteString(padRow(content, width, false))
-			}
-
+			label = pathTail(item.Label, width-len("     "))
 		case settingsAddButton:
-			if isCursor {
-				addLabel := accent.Render("+") + dim.Render(" "+item.Label[2:])
-				content := fmt.Sprintf(" %s   %s", accent.Render("▎"), addLabel)
-				b.WriteString(padRow(content, width, true))
-			} else {
-				addLabel := cursorAccentStyle.Render("+") + dimStyle.Render(" "+item.Label[2:])
-				content := fmt.Sprintf("     %s", addLabel)
-				b.WriteString(padRow(content, width, false))
-			}
-
+			return prefix + row.render(theme.cursorAccentStyle, "+") + row.render(theme.dimStyle, " "+strings.TrimPrefix(label, "+ "))
 		case settingsValue:
-			if isCursor {
-				content := fmt.Sprintf(" %s   %s: %s", accent.Render("▎"), text.Render(item.Label), text.Render(item.Value))
-				b.WriteString(padRow(content, width, true))
-			} else {
-				content := fmt.Sprintf("     %s: %s", item.Label, item.Value)
-				b.WriteString(padRow(content, width, false))
-			}
+			label += ": " + format.TerminalText(item.Value)
 		}
-
-		if i < end-1 {
-			b.WriteByte('\n')
-		}
-	}
-
-	return b.String()
+		return prefix + row.render(theme.plainStyle, label)
+	})
 }

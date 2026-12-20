@@ -32,7 +32,13 @@ Launch the interactive TUI:
 nepenthe
 ```
 
-Or scan from the command line:
+Preview matches and their sizes without changing Time Machine settings:
+
+```sh
+nepenthe scan --dry-run
+```
+
+Apply exclusions from the command line:
 
 ```sh
 nepenthe scan
@@ -46,6 +52,7 @@ Run `nepenthe --help` for the full command reference.
 mise install        # set up Go + tooling
 mise run build      # build to dist/
 mise run test       # run tests
+go test -race -cover ./...  # check concurrency and statement coverage
 mise run lint       # run golangci-lint
 mise run clean      # remove dist/
 ```

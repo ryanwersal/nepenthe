@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -28,6 +29,7 @@ type TreeNode struct {
 	FileCount int64
 	Expanded  bool
 	Depth     int
+	leaves    int
 }
 
 // FlatRow is a flattened tree node for virtual scrolling.
@@ -38,71 +40,55 @@ type FlatRow struct {
 	Prefix string // box-drawing prefix (e.g. "├── ", "│   └── ")
 }
 
-// buildDirectoryTree builds a trie from path components, compresses single-child
-// chains, computes rollups, and sorts children alphabetically.
-func buildDirectoryTree(results []scanner.ScanResult) (*TreeNode, map[int]*TreeNode) {
-	root := &TreeNode{
-		Label:     "/",
-		FullPath:  "/",
-		ResultIdx: -1,
-		Expanded:  true,
+func addResult(parent *TreeNode, r *scanner.ScanResult, idx int) *TreeNode {
+	leaf := &TreeNode{
+		Label:     filepath.Base(r.Path),
+		FullPath:  r.Path,
+		Result:    r,
+		ResultIdx: idx,
+		Parent:    parent,
+		SizeBytes: r.SizeBytes,
+		FileCount: r.FileCount,
+		leaves:    1,
 	}
-	resultToNode := make(map[int]*TreeNode)
+	parent.Children = append(parent.Children, leaf)
+	return leaf
+}
+
+func buildDirectoryTree(results []scanner.ScanResult) (*TreeNode, map[int]*TreeNode) {
+	root := &TreeNode{Label: "/", FullPath: "/", ResultIdx: -1, Expanded: true}
+	resultToNode := make(map[int]*TreeNode, len(results))
+
+	// Only index directories. A result can also be an ancestor of other
+	// results, and each result needs its own selectable leaf.
+	dirs := map[string]*TreeNode{"/": root, ".": root}
+	var directory func(string) *TreeNode
+	directory = func(path string) *TreeNode {
+		if dir := dirs[path]; dir != nil {
+			return dir
+		}
+		parent := directory(filepath.Dir(path))
+		dir := &TreeNode{
+			Label: filepath.Base(path), FullPath: path, ResultIdx: -1, Parent: parent,
+		}
+		dirs[path] = dir
+		parent.Children = append(parent.Children, dir)
+		return dir
+	}
 
 	for i := range results {
-		r := &results[i]
-		parts := splitPath(r.Path)
-
-		current := root
-		for j, part := range parts {
-			child := findChild(current, part)
-			if child == nil {
-				child = &TreeNode{
-					Label:     part,
-					FullPath:  "/" + strings.Join(parts[:j+1], "/"),
-					ResultIdx: -1,
-					Parent:    current,
-					Expanded:  true,
-					Depth:     j + 1,
-				}
-				current.Children = append(current.Children, child)
-			}
-			current = child
-		}
-		// Mark the leaf with the result
-		current.Result = r
-		current.ResultIdx = i
-		current.SizeBytes = r.SizeBytes
-		current.FileCount = r.FileCount
-		resultToNode[i] = current
+		parent := directory(filepath.Dir(filepath.Clean(results[i].Path)))
+		resultToNode[i] = addResult(parent, &results[i], i)
 	}
 
-	// Sort children alphabetically at each level
-	sortChildren(root)
-
-	// Compress single-child internal chains
 	compressTree(root)
-
-	// Compute rollups bottom-up
 	computeRollups(root)
-
-	// Collapse all, only root expanded
-	collapseAll(root)
-	root.Expanded = true
-
 	return root, resultToNode
 }
 
-// buildEcosystemTree groups results by Ecosystem string.
 func buildEcosystemTree(results []scanner.ScanResult) (*TreeNode, map[int]*TreeNode) {
-	root := &TreeNode{
-		Label:     "All",
-		FullPath:  "",
-		ResultIdx: -1,
-		Expanded:  true,
-	}
-	resultToNode := make(map[int]*TreeNode)
-
+	root := &TreeNode{Label: "All", ResultIdx: -1, Expanded: true}
+	resultToNode := make(map[int]*TreeNode, len(results))
 	groups := make(map[string]*TreeNode)
 	for i := range results {
 		r := &results[i]
@@ -111,42 +97,20 @@ func buildEcosystemTree(results []scanner.ScanResult) (*TreeNode, map[int]*TreeN
 			eco = "Other"
 		}
 
-		group, ok := groups[eco]
-		if !ok {
-			group = &TreeNode{
-				Label:     eco,
-				FullPath:  eco,
-				ResultIdx: -1,
-				Parent:    root,
-				Expanded:  false,
-				Depth:     1,
-			}
+		group := groups[eco]
+		if group == nil {
+			group = &TreeNode{Label: eco, FullPath: eco, ResultIdx: -1, Parent: root}
 			groups[eco] = group
 			root.Children = append(root.Children, group)
 		}
-
-		leaf := &TreeNode{
-			Label:     filepath.Base(r.Path),
-			FullPath:  r.Path,
-			Result:    r,
-			ResultIdx: i,
-			Parent:    group,
-			SizeBytes: r.SizeBytes,
-			FileCount: r.FileCount,
-			Depth:     2,
-		}
-		group.Children = append(group.Children, leaf)
-		resultToNode[i] = leaf
+		resultToNode[i] = addResult(group, r, i)
 	}
 
-	// Sort ecosystem groups alphabetically
 	slices.SortFunc(root.Children, func(a, b *TreeNode) int {
 		return strings.Compare(a.Label, b.Label)
 	})
-
-	// Sort leaves within each group by path
 	for _, group := range root.Children {
-		slices.SortFunc(group.Children, func(a, b *TreeNode) int {
+		slices.SortStableFunc(group.Children, func(a, b *TreeNode) int {
 			return strings.Compare(a.FullPath, b.FullPath)
 		})
 	}
@@ -155,64 +119,66 @@ func buildEcosystemTree(results []scanner.ScanResult) (*TreeNode, map[int]*TreeN
 	return root, resultToNode
 }
 
-// flattenTree walks expanded nodes depth-first into []FlatRow for virtual scrolling.
+func compressTree(node *TreeNode) {
+	for len(node.Children) == 1 && node.Children[0].ResultIdx < 0 {
+		child := node.Children[0]
+		if node.Parent != nil {
+			node.Label += "/" + child.Label
+			node.FullPath = child.FullPath
+		}
+		node.Children = child.Children
+	}
+	slices.SortFunc(node.Children, func(a, b *TreeNode) int {
+		return cmp.Or(strings.Compare(a.Label, b.Label), cmp.Compare(a.ResultIdx, b.ResultIdx))
+	})
+	for _, child := range node.Children {
+		child.Parent = node
+		if child.ResultIdx < 0 {
+			compressTree(child)
+		}
+	}
+}
+
+// flattenTree walks expanded nodes depth-first, omitting the virtual root.
 func flattenTree(root *TreeNode) []FlatRow {
+	if root == nil || !root.Expanded {
+		return nil
+	}
 	var rows []FlatRow
-	flattenNode(root, 0, nil, &rows)
+	for _, child := range root.Children {
+		flattenNode(child, nil, &rows)
+	}
 	return rows
 }
 
-func flattenNode(node *TreeNode, depth int, ancestorIsLast []bool, rows *[]FlatRow) {
-	// Skip the virtual root node itself
-	if node.Parent != nil {
-		isLeaf := len(node.Children) == 0
-		*rows = append(*rows, FlatRow{
-			Node:   node,
-			Depth:  depth,
-			IsLeaf: isLeaf,
-			Prefix: buildPrefix(depth, ancestorIsLast),
-		})
-	}
+func flattenNode(node *TreeNode, last []bool, rows *[]FlatRow) {
+	*rows = append(*rows, FlatRow{
+		Node:   node,
+		Depth:  len(last),
+		IsLeaf: node.ResultIdx >= 0,
+		Prefix: buildPrefix(last),
+	})
 
-	if !node.Expanded {
-		return
-	}
-
-	childDepth := depth + 1
-	if node.Parent == nil {
-		childDepth = 0 // root's children start at depth 0
-	}
-	for i, child := range node.Children {
-		isLast := i == len(node.Children)-1
-		var childAncestors []bool
-		if node.Parent != nil {
-			// Propagate ancestor state for deeper levels
-			childAncestors = append(childAncestors, ancestorIsLast...)
-			childAncestors = append(childAncestors, isLast)
-		} else {
-			// Root's children: start fresh with just this child's isLast
-			childAncestors = []bool{isLast}
+	if node.Expanded {
+		for i, child := range node.Children {
+			flattenNode(child, append(last, i == len(node.Children)-1), rows)
 		}
-		flattenNode(child, childDepth, childAncestors, rows)
 	}
 }
 
-// buildPrefix constructs a box-drawing prefix string from ancestor info.
-func buildPrefix(depth int, ancestorIsLast []bool) string {
-	if depth == 0 || len(ancestorIsLast) == 0 {
+func buildPrefix(last []bool) string {
+	if len(last) == 0 {
 		return ""
 	}
 	var b strings.Builder
-	// Continuation lines from ancestors (skip current level)
-	for i := 0; i < len(ancestorIsLast)-1; i++ {
-		if ancestorIsLast[i] {
+	for _, isLast := range last[:len(last)-1] {
+		if isLast {
 			b.WriteString("    ")
 		} else {
 			b.WriteString("│   ")
 		}
 	}
-	// Current level connector
-	if ancestorIsLast[len(ancestorIsLast)-1] {
+	if last[len(last)-1] {
 		b.WriteString("└── ")
 	} else {
 		b.WriteString("├── ")
@@ -220,122 +186,46 @@ func buildPrefix(depth int, ancestorIsLast []bool) string {
 	return b.String()
 }
 
-// computeRollups performs a bottom-up sum of SizeBytes, FileCount, and child count.
 func computeRollups(node *TreeNode) {
-	if len(node.Children) == 0 {
+	if node.ResultIdx >= 0 {
 		return
 	}
-	node.SizeBytes = 0
-	node.FileCount = 0
+	node.SizeBytes, node.FileCount, node.leaves = 0, 0, 0
 	for _, child := range node.Children {
+		child.Depth = node.Depth + 1
 		computeRollups(child)
 		node.SizeBytes += child.SizeBytes
 		node.FileCount += child.FileCount
+		node.leaves += child.leaves
 	}
 }
 
-// updateNodeSize updates a leaf's size and walks parent pointers to update rollups.
 func updateNodeSize(resultToNode map[int]*TreeNode, idx int, sizeBytes, fileCount int64) {
-	node, ok := resultToNode[idx]
-	if !ok {
+	node := resultToNode[idx]
+	if node == nil {
 		return
 	}
 
-	oldSize := node.SizeBytes
-	oldCount := node.FileCount
-	node.SizeBytes = sizeBytes
-	node.FileCount = fileCount
-
-	diffSize := sizeBytes - oldSize
-	diffCount := fileCount - oldCount
-
-	// Walk up parent chain to update rollups incrementally
-	for p := node.Parent; p != nil; p = p.Parent {
+	diffSize := sizeBytes - node.SizeBytes
+	diffCount := fileCount - node.FileCount
+	for p := node; p != nil; p = p.Parent {
 		p.SizeBytes += diffSize
 		p.FileCount += diffCount
 	}
 }
 
-// leafCount returns the number of leaf nodes (results) under a node.
-func leafCount(node *TreeNode) int {
-	if len(node.Children) == 0 {
-		return 1
-	}
-	count := 0
-	for _, child := range node.Children {
-		count += leafCount(child)
-	}
-	return count
-}
-
-// leafIndices collects all ResultIdx values from leaf nodes under a node.
 func leafIndices(node *TreeNode) []int {
-	var indices []int
+	indices := make([]int, 0, node.leaves)
 	collectLeafIndices(node, &indices)
 	return indices
 }
 
 func collectLeafIndices(node *TreeNode, indices *[]int) {
-	if len(node.Children) == 0 && node.ResultIdx >= 0 {
+	if node.ResultIdx >= 0 {
 		*indices = append(*indices, node.ResultIdx)
 		return
 	}
 	for _, child := range node.Children {
 		collectLeafIndices(child, indices)
-	}
-}
-
-// Helper functions
-
-func splitPath(path string) []string {
-	path = filepath.Clean(path)
-	if path == "/" {
-		return nil
-	}
-	path = strings.TrimPrefix(path, "/")
-	return strings.Split(path, "/")
-}
-
-func findChild(node *TreeNode, label string) *TreeNode {
-	for _, child := range node.Children {
-		if child.Label == label {
-			return child
-		}
-	}
-	return nil
-}
-
-func sortChildren(node *TreeNode) {
-	slices.SortFunc(node.Children, func(a, b *TreeNode) int {
-		return strings.Compare(a.Label, b.Label)
-	})
-	for _, child := range node.Children {
-		sortChildren(child)
-	}
-}
-
-// compressTree collapses single-child internal chains into combined labels.
-func compressTree(node *TreeNode) {
-	for _, child := range node.Children {
-		compressTree(child)
-	}
-
-	// Compress: if this is an internal node with exactly one child,
-	// and that child is also internal, merge them.
-	for len(node.Children) == 1 && node.Children[0].ResultIdx < 0 && len(node.Children[0].Children) > 0 {
-		child := node.Children[0]
-		node.Label = node.Label + "/" + child.Label
-		node.FullPath = child.FullPath
-		node.Children = child.Children
-		for _, grandchild := range node.Children {
-			grandchild.Parent = node
-		}
-	}
-}
-
-func collapseAll(node *TreeNode) {
-	node.Expanded = false
-	for _, child := range node.Children {
-		collapseAll(child)
 	}
 }

@@ -2,232 +2,84 @@ package tui
 
 import (
 	"fmt"
-	"strings"
 
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/lipgloss/v2"
 	"github.com/ryanwersal/nepenthe/internal/format"
 	"github.com/ryanwersal/nepenthe/internal/scanner"
 )
 
-func renderScanView(results []scanner.ScanResult, selected map[int]bool, cursor int, width, height int) string {
-	if len(results) == 0 {
-		return dimStyle.Render("  No results yet...")
-	}
-
-	// Virtual scroll: compute visible window
-	listHeight := height - 6 // title + status + dividers + help
-	if listHeight < 1 {
-		listHeight = 1
-	}
-
-	start := 0
-	if cursor >= listHeight {
-		start = cursor - listHeight + 1
-	}
-	end := start + listHeight
-	if end > len(results) {
-		end = len(results)
-	}
-
-	var b strings.Builder
-	for i := start; i < end; i++ {
-		r := results[i]
-		isCursor := i == cursor
-
-		// Pick cursor-bg-aware styles when this is the cursor row
-		dim := dimStyle
-		sel := selectedStyle
-		exc := excludedStyle
-		eco := ecosystemStyle
-		accent := cursorAccentStyle
-		text := lipgloss.NewStyle()
-		if isCursor {
-			dim = withCursorBg(dim)
-			sel = withCursorBg(sel)
-			exc = withCursorBg(exc)
-			eco = withCursorBg(eco)
-			accent = withCursorBg(accent)
-			text = withCursorBg(text)
-		}
-
-		// Indicator
-		var indicator string
-		switch {
-		case r.IsExcluded:
-			indicator = exc.Render("✓")
-		case selected[i]:
-			indicator = sel.Render("●")
-		default:
-			indicator = dim.Render("○")
-		}
-
-		// Ecosystem label
-		ecoLabel := eco.Render(r.Ecosystem)
-
-		// Path (truncate if needed)
-		path := r.Path
-		maxPath := width - 32
-		if maxPath < 20 {
-			maxPath = 20
-		}
-		if len(path) > maxPath {
-			path = "…" + path[len(path)-maxPath+1:]
-		}
-
-		// Size suffix
-		sizeSuffix := ""
-		if r.SizeBytes > 0 {
-			sizeSuffix = fmt.Sprintf(" (%s", format.Bytes(r.SizeBytes))
-			if r.FileCount > 0 {
-				sizeSuffix += fmt.Sprintf(", %s files", format.Count(r.FileCount))
-			}
-			sizeSuffix += ")"
-		}
-
-		var line string
-		if isCursor {
-			content := fmt.Sprintf(" %s %s %s %s%s",
-				accent.Render("▎"), indicator, ecoLabel, text.Render(path), dim.Render(sizeSuffix))
-			line = padRow(content, width, true)
-		} else {
-			content := fmt.Sprintf("   %s %s %s%s",
-				indicator, ecoLabel, path, dim.Render(sizeSuffix))
-			line = padRow(content, width, false)
-		}
-		b.WriteString(line)
-		if i < end-1 {
-			b.WriteByte('\n')
-		}
-	}
-
-	return b.String()
+func (theme *styles) renderScanView(results []scanner.ScanResult, selected map[int]bool, cursor int, width, height int) string {
+	return theme.renderList(len(results), cursor, width, height, "  No results yet...", func(i int, row listRow) string {
+		return theme.renderResult(row, row.marker(), results[i], selected[i])
+	})
 }
 
-func renderTreeView(flatRows []FlatRow, results []scanner.ScanResult, selected map[int]bool, cursor int, width, height int) string {
-	if len(flatRows) == 0 {
-		return dimStyle.Render("  No results...")
-	}
-
-	// Virtual scroll: compute visible window
-	listHeight := height - 7 // title + status + dividers + help (2 lines)
-	if listHeight < 1 {
-		listHeight = 1
-	}
-
-	start := 0
-	if cursor >= listHeight {
-		start = cursor - listHeight + 1
-	}
-	end := start + listHeight
-	if end > len(flatRows) {
-		end = len(flatRows)
-	}
-
-	var b strings.Builder
-	for i := start; i < end; i++ {
-		row := flatRows[i]
-		node := row.Node
-		isCursor := i == cursor
-
-		// Pick cursor-bg-aware styles when this is the cursor row
-		dim := dimStyle
-		sel := selectedStyle
-		exc := excludedStyle
-		eco := ecosystemStyle
-		accent := cursorAccentStyle
-		text := lipgloss.NewStyle()
-		if isCursor {
-			dim = withCursorBg(dim)
-			sel = withCursorBg(sel)
-			exc = withCursorBg(exc)
-			eco = withCursorBg(eco)
-			accent = withCursorBg(accent)
-			text = withCursorBg(text)
+func (theme *styles) renderTreeView(flatRows []FlatRow, results []scanner.ScanResult, selected map[int]bool, cursor int, width, height int) string {
+	return theme.renderList(len(flatRows), cursor, width, height, "  No results...", func(i int, row listRow) string {
+		flat := flatRows[i]
+		node := flat.Node
+		if node == nil || (flat.IsLeaf && (node.ResultIdx < 0 || node.ResultIdx >= len(results))) {
+			return row.render(theme.dimStyle, "  Unavailable")
 		}
 
-		// Tree prefix with box-drawing characters
-		treePrefix := dim.Render(row.Prefix)
+		prefix := row.marker()
+		if lipgloss.Width(flat.Prefix)+6 < width {
+			prefix += row.render(theme.dimStyle, flat.Prefix)
+		}
+		if flat.IsLeaf {
+			return theme.renderResult(row, prefix, results[node.ResultIdx], selected[node.ResultIdx])
+		}
 
-		if row.IsLeaf {
-			// Leaf node: show indicator + ecosystem label + path basename + size
-			r := results[node.ResultIdx]
-			var indicator string
-			switch {
-			case r.IsExcluded:
-				indicator = exc.Render("✓")
-			case selected[node.ResultIdx]:
-				indicator = sel.Render("●")
-			default:
-				indicator = dim.Render("○")
-			}
-
-			ecoLabel := eco.Render(r.Ecosystem)
-
-			// Show full path, truncated if needed
-			path := r.Path
-			indentWidth := lipgloss.Width(row.Prefix) + 4 + 1 + 24 + 1 // prefix + accent/space + indicator + eco width + space
-			maxPath := width - indentWidth - 1
-			if maxPath < 20 {
-				maxPath = 20
-			}
-			if len(path) > maxPath {
-				path = "…" + path[len(path)-maxPath+1:]
-			}
-
-			sizeSuffix := ""
-			if r.SizeBytes > 0 {
-				sizeSuffix = fmt.Sprintf(" (%s", format.Bytes(r.SizeBytes))
-				if r.FileCount > 0 {
-					sizeSuffix += fmt.Sprintf(", %s files", format.Count(r.FileCount))
-				}
-				sizeSuffix += ")"
-			}
-
-			var line string
-			if isCursor {
-				content := fmt.Sprintf(" %s %s%s %s %s%s",
-					accent.Render("▎"), treePrefix, indicator, ecoLabel, text.Render(path), dim.Render(sizeSuffix))
-				line = padRow(content, width, true)
-			} else {
-				content := fmt.Sprintf("   %s%s %s %s%s",
-					treePrefix, indicator, ecoLabel, path, dim.Render(sizeSuffix))
-				line = padRow(content, width, false)
-			}
-			b.WriteString(line)
+		if node.Expanded {
+			prefix += row.render(theme.cursorAccentStyle, "▾ ")
 		} else {
-			// Internal node: show expand arrow + label + rollup
-			var arrow string
-			if node.Expanded {
-				arrow = accent.Render("▾")
-			} else {
-				arrow = dim.Render("▸")
-			}
-
-			rollup := ""
-			count := leafCount(node)
-			if node.SizeBytes > 0 {
-				rollup = fmt.Sprintf(" (%s, %d items)", format.Bytes(node.SizeBytes), count)
-			} else if count > 0 {
-				rollup = fmt.Sprintf(" (%d items)", count)
-			}
-
-			var line string
-			if isCursor {
-				content := fmt.Sprintf(" %s %s%s %s%s",
-					accent.Render("▎"), treePrefix, arrow, text.Render(node.Label), dim.Render(rollup))
-				line = padRow(content, width, true)
-			} else {
-				content := fmt.Sprintf("   %s%s %s%s",
-					treePrefix, arrow, node.Label, dim.Render(rollup))
-				line = padRow(content, width, false)
-			}
-			b.WriteString(line)
+			prefix += row.render(theme.dimStyle, "▸ ")
 		}
 
-		if i < end-1 {
-			b.WriteByte('\n')
+		rollup := fmt.Sprintf(" (%d items)", node.leaves)
+		if node.SizeBytes > 0 {
+			rollup = fmt.Sprintf(" (%s, %d items)", format.Bytes(node.SizeBytes), node.leaves)
 		}
+		return theme.renderLabel(row, prefix, node.Label, rollup)
+	})
+}
+
+func (theme *styles) renderResult(row listRow, prefix string, result scanner.ScanResult, selected bool) string {
+	switch {
+	case result.IsExcluded && selected:
+		prefix += row.render(theme.excludedStyle, "✓") + row.render(theme.selectedStyle, "●")
+	case result.IsExcluded:
+		prefix += row.render(theme.excludedStyle, "✓ ")
+	case selected:
+		prefix += row.render(theme.selectedStyle, "● ")
+	default:
+		prefix += row.render(theme.dimStyle, "○ ")
 	}
 
-	return b.String()
+	var suffix string
+	if result.SizeBytes > 0 {
+		suffix = " (" + format.Bytes(result.SizeBytes)
+		if result.FileCount > 0 {
+			suffix += ", " + format.Count(result.FileCount) + " files"
+		}
+		suffix += ")"
+	}
+
+	const ecosystemWidth = 24
+	if row.width-lipgloss.Width(prefix)-lipgloss.Width(suffix) >= ecosystemWidth+1+minLabelWidth {
+		eco := theme.plainStyle.MaxWidth(ecosystemWidth).Render(format.TerminalText(result.Ecosystem))
+		prefix += row.render(theme.dimStyle.Width(ecosystemWidth), eco) + " "
+	}
+	return theme.renderLabel(row, prefix, result.Path, suffix)
+}
+
+const minLabelWidth = 16
+
+func (theme *styles) renderLabel(row listRow, prefix, label, suffix string) string {
+	space := row.width - lipgloss.Width(prefix)
+	if space-lipgloss.Width(suffix) < minLabelWidth {
+		suffix = ""
+	}
+	text := pathTail(label, space-lipgloss.Width(suffix))
+	return prefix + row.render(theme.plainStyle, text) + row.render(theme.dimStyle, suffix)
 }

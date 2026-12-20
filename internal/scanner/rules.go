@@ -3,12 +3,15 @@ package scanner
 import (
 	"fmt"
 	"os"
+	"slices"
 )
 
 // BuildSentinelRules returns the built-in sentinel rules.
 func BuildSentinelRules() []SentinelRule {
-	rules := make([]SentinelRule, len(sentinelRules))
-	copy(rules, sentinelRules)
+	rules := slices.Clone(sentinelRules)
+	for i := range rules {
+		rules[i].Sentinels = slices.Clone(rules[i].Sentinels)
+	}
 	return rules
 }
 
@@ -77,31 +80,32 @@ func FixedPathCategories() (map[Category][]FixedPathRule, error) {
 }
 
 var PruneDirs = map[string]bool{
-	"node_modules":       true,
-	"vendor":             true,
-	"target":             true,
-	".build":             true,
-	".gradle":            true,
-	"Pods":               true,
-	"Carthage":           true,
-	"bower_components":   true,
-	".dart_tool":         true,
-	".packages":          true,
-	".stack-work":        true,
-	".tox":               true,
-	".nox":               true,
-	".venv":              true,
-	"venv":               true,
-	".vagrant":           true,
-	".terraform.d":       true,
-	".terragrunt-cache":  true,
-	"cdk.out":            true,
-	".parcel-cache":      true,
-	"deps":               true,
-	".git":               true,
-	".svn":               true,
-	".hg":                true,
-	".Trash":             true,
-	".Spotlight-V100":    true,
-	".fseventsd":         true,
+	"node_modules":      true,
+	"vendor":            true,
+	"target":            true,
+	".build":            true,
+	".gradle":           true,
+	"Pods":              true,
+	"Carthage":          true,
+	"bower_components":  true,
+	".dart_tool":        true,
+	".packages":         true,
+	".stack-work":       true,
+	".tox":              true,
+	".nox":              true,
+	".venv":             true,
+	"venv":              true,
+	".vagrant":          true,
+	".terraform.d":      true,
+	".terragrunt-cache": true,
+	"cdk.out":           true,
+	".parcel-cache":     true,
+	"deps":              true,
+	".git":              true,
+	".jj":               true,
+	".svn":              true,
+	".hg":               true,
+	".Trash":            true,
+	".Spotlight-V100":   true,
+	".fseventsd":        true,
 }

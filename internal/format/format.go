@@ -1,6 +1,21 @@
 package format
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+	"unicode"
+)
+
+// TerminalText makes untrusted text safe for a single terminal line.
+// Apply it before styling and keep the original value for filesystem calls.
+func TerminalText(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) || r == '\u2028' || r == '\u2029' {
+			return unicode.ReplacementChar
+		}
+		return r
+	}, s)
+}
 
 func Bytes(b int64) string {
 	switch {
@@ -23,18 +38,5 @@ func Count(n int64) string {
 		return fmt.Sprintf("%.1fK", float64(n)/1_000)
 	default:
 		return fmt.Sprintf("%d", n)
-	}
-}
-
-func Interval(seconds int) string {
-	switch {
-	case seconds < 60:
-		return fmt.Sprintf("%ds", seconds)
-	case seconds < 3600:
-		return fmt.Sprintf("%dm", seconds/60)
-	case seconds < 86400:
-		return fmt.Sprintf("%dh", seconds/3600)
-	default:
-		return fmt.Sprintf("%dd", seconds/86400)
 	}
 }

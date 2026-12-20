@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/ryanwersal/nepenthe/internal/scanner"
@@ -10,7 +11,7 @@ func makeResults(paths ...string) []scanner.ScanResult {
 	results := make([]scanner.ScanResult, len(paths))
 	for i, p := range paths {
 		results[i] = scanner.ScanResult{
-			Path:      p,
+			Path: p, Type: "sticky",
 			Ecosystem: "Test",
 			Category:  scanner.CategoryDependencies,
 		}
@@ -18,116 +19,111 @@ func makeResults(paths ...string) []scanner.ScanResult {
 	return results
 }
 
-func TestBuildDirectoryTree(t *testing.T) {
+func TestDirectoryTreeRows(t *testing.T) {
 	results := makeResults(
-		"/home/user/project1/node_modules",
-		"/home/user/project2/node_modules",
+		"/home/z/leaf",
+		"/home/a/b/c/y",
+		"/home/a/b/c/x/leaf",
 	)
-
-	root, resultToNode := buildDirectoryTree(results)
-	if root == nil {
-		t.Fatal("expected non-nil root")
+	root, nodes := buildDirectoryTree(results)
+	rows := flattenTree(root)
+	if len(rows) != 2 || rows[0].Node.Label != "a/b/c" || rows[1].Node.Label != "z" {
+		t.Fatalf("expected two collapsed groups a/b/c and z, got %+v", rows)
 	}
-	if len(resultToNode) != 2 {
-		t.Errorf("expected 2 result-to-node mappings, got %d", len(resultToNode))
+	group := rows[0].Node
+	if group.FullPath != "/home/a/b/c" || group.Parent != root || group.Expanded {
+		t.Fatalf("invalid compressed group: %+v", group)
 	}
-
-	// Both results should be reachable
-	for i := range results {
-		if _, ok := resultToNode[i]; !ok {
-			t.Errorf("expected result %d in resultToNode", i)
+	group.Expanded = true
+	nodes[2].Parent.Expanded = true
+	rows = flattenTree(root)
+	want := []struct {
+		label, prefix string
+		index, depth  int
+	}{
+		{"a/b/c", "", -1, 0},
+		{"x", "├── ", -1, 1},
+		{"leaf", "│   └── ", 2, 2},
+		{"y", "└── ", 1, 1},
+		{"z", "", -1, 0},
+	}
+	if len(rows) != len(want) {
+		t.Fatalf("got %d rows, want %d", len(rows), len(want))
+	}
+	for i, w := range want {
+		row := rows[i]
+		if row.Node.Label != w.label || row.Prefix != w.prefix || row.Node.ResultIdx != w.index ||
+			row.IsLeaf != (w.index >= 0) || row.Depth != w.depth || row.Node.Depth != w.depth+1 {
+			t.Errorf("row %d: %+v node %+v, want %+v", i, row, row.Node, w)
 		}
+	}
+	if got := leafIndices(group); !slices.Equal(got, []int{2, 1}) {
+		t.Errorf("selection indices = %v, want [2 1]", got)
 	}
 }
 
-func TestBuildEcosystemTree(t *testing.T) {
+func TestDirectoryTreeSinglePath(t *testing.T) {
+	root, nodes := buildDirectoryTree(makeResults("/a/b/c/d/leaf"))
+	rows := flattenTree(root)
+	if len(rows) != 1 || !rows[0].IsLeaf || rows[0].Node != nodes[0] || nodes[0].Parent != root {
+		t.Fatalf("expected a single visible leaf, got %+v", rows)
+	}
+}
+
+func TestEcosystemTreeOrdering(t *testing.T) {
 	results := []scanner.ScanResult{
-		{Path: "/a/node_modules", Ecosystem: "Node.js", Category: scanner.CategoryDependencies},
-		{Path: "/b/node_modules", Ecosystem: "Node.js", Category: scanner.CategoryDependencies},
-		{Path: "/c/target", Ecosystem: "Rust", Category: scanner.CategoryDependencies},
+		{Path: "/c/target", Ecosystem: "Rust"},
+		{Path: "/b/node_modules", Ecosystem: "Node.js"},
+		{Path: "/unknown"},
+		{Path: "/a/node_modules", Ecosystem: "Node.js"},
 	}
-
-	root, resultToNode := buildEcosystemTree(results)
-	if root == nil {
-		t.Fatal("expected non-nil root")
-	}
-
-	// Should have 2 ecosystem groups
-	if len(root.Children) != 2 {
-		t.Errorf("expected 2 ecosystem groups, got %d", len(root.Children))
-	}
-	if len(resultToNode) != 3 {
-		t.Errorf("expected 3 result-to-node mappings, got %d", len(resultToNode))
-	}
-
-	// Check ecosystem groups are sorted
-	if root.Children[0].Label != "Node.js" {
-		t.Errorf("expected first group to be Node.js, got %s", root.Children[0].Label)
-	}
-	if root.Children[1].Label != "Rust" {
-		t.Errorf("expected second group to be Rust, got %s", root.Children[1].Label)
-	}
-}
-
-func TestFlattenTree(t *testing.T) {
-	results := makeResults(
-		"/home/user/project/node_modules",
-	)
-
-	root, _ := buildDirectoryTree(results)
+	root, _ := buildEcosystemTree(results)
 	rows := flattenTree(root)
-	if len(rows) == 0 {
-		t.Fatal("expected non-empty rows")
+	if len(rows) != 3 || rows[0].Node.Label != "Node.js" || rows[1].Node.Label != "Other" || rows[2].Node.Label != "Rust" {
+		t.Fatalf("expected sorted groups Node.js, Other, Rust, got %+v", rows)
 	}
-
-	// Should contain at least one leaf row
-	hasLeaf := false
-	for _, row := range rows {
-		if row.IsLeaf {
-			hasLeaf = true
-			break
-		}
-	}
-	if !hasLeaf {
-		t.Error("expected at least one leaf row")
+	if got := leafIndices(root); !slices.Equal(got, []int{3, 1, 2, 0}) {
+		t.Errorf("indices in group and path order = %v, want [3 1 2 0]", got)
 	}
 }
 
-func TestCompressTree(t *testing.T) {
-	// Build a tree where single-child chains should be compressed
-	results := makeResults(
-		"/a/b/c/d/leaf",
-	)
+func TestTreeResultIdentityAndRollups(t *testing.T) {
+	for name, build := range map[string]func([]scanner.ScanResult) (*TreeNode, map[int]*TreeNode){
+		"directory": buildDirectoryTree,
+		"ecosystem": buildEcosystemTree,
+	} {
+		t.Run(name, func(t *testing.T) {
+			empty, _ := build(nil)
+			if empty.leaves != 0 || len(leafIndices(empty)) != 0 || len(flattenTree(empty)) != 0 {
+				t.Fatal("empty tree contains results")
+			}
 
-	root, _ := buildDirectoryTree(results)
+			results := makeResults("/cache/sub/leaf", "/cache", "/cache", "/", "/cache/sub/")
+			results[0].SizeBytes, results[0].FileCount = 100, 10
+			results[1].SizeBytes, results[1].FileCount = 30, 3
+			root, nodes := build(results)
+			if root.leaves != len(results) || root.SizeBytes != 130 || root.FileCount != 13 {
+				t.Fatalf("incorrect initial totals: %+v", root)
+			}
+			indices := leafIndices(root)
+			slices.Sort(indices)
+			if !slices.Equal(indices, []int{0, 1, 2, 3, 4}) {
+				t.Fatalf("expected each index once, got %v", indices)
+			}
+			for i := range results {
+				n := nodes[i]
+				if n == nil || n.ResultIdx != i || n.Result != &results[i] || n.FullPath != results[i].Path || len(n.Children) != 0 {
+					t.Fatalf("result %d has invalid leaf %+v", i, n)
+				}
+			}
 
-	// After compression, the chain a/b/c/d should be compressed
-	// Root should have fewer levels than 5
-	rows := flattenTree(root)
-	// Should have at most 2 rows (compressed chain + leaf)
-	if len(rows) > 2 {
-		t.Errorf("expected at most 2 rows after compression, got %d", len(rows))
-	}
-}
-
-func TestLeafIndices(t *testing.T) {
-	results := makeResults(
-		"/home/a/node_modules",
-		"/home/b/node_modules",
-		"/home/c/node_modules",
-	)
-
-	root, _ := buildDirectoryTree(results)
-	indices := leafIndices(root)
-
-	if len(indices) != 3 {
-		t.Errorf("expected 3 leaf indices, got %d", len(indices))
-	}
-
-	// All indices should be in range [0, 3)
-	for _, idx := range indices {
-		if idx < 0 || idx >= 3 {
-			t.Errorf("leaf index %d out of range", idx)
-		}
+			updateNodeSize(nodes, 0, 200, 20)
+			updateNodeSize(nodes, 0, 50, 5)
+			updateNodeSize(nodes, 2, 10, 1)
+			updateNodeSize(nodes, 99, 1, 1)
+			if root.SizeBytes != 90 || root.FileCount != 9 || nodes[1].SizeBytes != 30 || nodes[2].FileCount != 1 {
+				t.Errorf("incorrect updated totals: %+v", root)
+			}
+		})
 	}
 }

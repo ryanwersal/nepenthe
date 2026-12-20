@@ -1,6 +1,6 @@
 [tools]
-go = "1.26.1"
-golangci-lint = "2.11.3"
+go = "1.27.5"
+golangci-lint = "2.16.0"
 
 [tasks.build]
 description = "Build nepenthe binary to dist/"

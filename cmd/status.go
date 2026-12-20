@@ -1,89 +1,76 @@
 package cmd
 
 import (
+	"bufio"
 	"fmt"
-	"log/slog"
 
 	"github.com/ryanwersal/nepenthe/internal/config"
+	"github.com/ryanwersal/nepenthe/internal/format"
 	"github.com/ryanwersal/nepenthe/internal/scanner"
 	"github.com/ryanwersal/nepenthe/internal/state"
 	"github.com/ryanwersal/nepenthe/internal/tmutil"
 	"github.com/spf13/cobra"
 )
 
-var statusCmd = &cobra.Command{
-	Use:   "status",
-	Short: "Show exclusion status dashboard",
-	RunE:  runStatus,
+func (c *cli) statusCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "status",
+		Short: "Show exclusion status dashboard",
+		Args:  cobra.NoArgs,
+		RunE:  c.runStatus,
+	}
 }
 
-func runStatus(cmd *cobra.Command, args []string) error {
+func (c *cli) runStatus(cmd *cobra.Command, args []string) error {
 	if err := tmutil.AssertAvailable(); err != nil {
 		return err
 	}
-
 	cfg, err := config.Load()
 	if err != nil {
 		return fmt.Errorf("loading config: %w", err)
 	}
-
 	st, err := state.Load()
 	if err != nil {
 		return fmt.Errorf("loading state: %w", err)
 	}
 
-	ctx := cmd.Context()
-	rules := scanner.BuildSentinelRules()
-
-	slog.Info("scan started")
-	sentinelResults := scanner.ScanSentinelRules(ctx, scanner.WalkOptions{
-		Roots: cfg.Roots,
-		Rules: rules,
-	})
-	fixedResults, err := scanner.ScanFixedPaths(ctx, enabledCategories(cfg), nil)
+	results, err := c.discover(cmd.Context(), cfg)
 	if err != nil {
-		return fmt.Errorf("scanning fixed paths: %w", err)
+		return err
 	}
-	results := make([]scanner.ScanResult, 0, len(sentinelResults)+len(fixedResults))
-	results = append(results, sentinelResults...)
-	results = append(results, fixedResults...)
-
+	tracked := make(map[string]bool, len(st.Exclusions))
+	for _, e := range st.Exclusions {
+		tracked[e.Path] = true
+	}
 	var byNepenthe, byOther, notExcluded []scanner.ScanResult
 	for _, r := range results {
-		if r.IsExcluded {
-			if state.IsTracked(&st, r.Path) {
-				byNepenthe = append(byNepenthe, r)
-			} else {
-				byOther = append(byOther, r)
-			}
-		} else {
+		switch {
+		case !r.IsExcluded:
 			notExcluded = append(notExcluded, r)
+		case tracked[r.Path]:
+			byNepenthe = append(byNepenthe, r)
+		default:
+			byOther = append(byOther, r)
 		}
 	}
 
-	fmt.Printf("\nExcluded by Nepenthe:  %d directories\n", len(byNepenthe))
-	fmt.Printf("Excluded by other:     %d directories\n", len(byOther))
-	fmt.Printf("Not excluded:          %d directories\n", len(notExcluded))
-	fmt.Printf("Total:                 %d directories found\n", len(results))
+	w := bufio.NewWriter(cmd.OutOrStdout())
+	_, _ = fmt.Fprintf(w, "\nExcluded by Nepenthe:  %d directories\n", len(byNepenthe))
+	_, _ = fmt.Fprintf(w, "Excluded by other:     %d directories\n", len(byOther))
+	_, _ = fmt.Fprintf(w, "Not excluded:          %d directories\n", len(notExcluded))
+	_, _ = fmt.Fprintf(w, "Total:                 %d directories found\n", len(results))
 
-	if len(byNepenthe) > 0 {
-		fmt.Println("\n  Excluded by Nepenthe:")
-		for _, r := range byNepenthe {
-			fmt.Printf("    %-20s %s\n", r.Ecosystem, r.Path)
+	printGroup := func(label string, entries []scanner.ScanResult) {
+		if len(entries) == 0 {
+			return
+		}
+		_, _ = fmt.Fprintf(w, "\n  %s:\n", label)
+		for _, r := range entries {
+			_, _ = fmt.Fprintf(w, "    %-20s %s\n", format.TerminalText(r.Ecosystem), format.TerminalText(r.Path))
 		}
 	}
-	if len(byOther) > 0 {
-		fmt.Println("\n  Excluded by other:")
-		for _, r := range byOther {
-			fmt.Printf("    %-20s %s\n", r.Ecosystem, r.Path)
-		}
-	}
-	if len(notExcluded) > 0 {
-		fmt.Println("\n  Not excluded:")
-		for _, r := range notExcluded {
-			fmt.Printf("    %-20s %s\n", r.Ecosystem, r.Path)
-		}
-	}
-
-	return nil
+	printGroup("Excluded by Nepenthe", byNepenthe)
+	printGroup("Excluded by other", byOther)
+	printGroup("Not excluded", notExcluded)
+	return w.Flush()
 }

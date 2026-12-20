@@ -1,6 +1,10 @@
 package tui
 
-import "github.com/charmbracelet/bubbles/key"
+import (
+	"slices"
+
+	"charm.land/bubbles/v2/key"
+)
 
 type keyMap struct {
 	Up       key.Binding
@@ -19,21 +23,6 @@ type keyMap struct {
 	Quit     key.Binding
 }
 
-// ShortHelp returns key bindings for the compact help view.
-func (k keyMap) ShortHelp() []key.Binding {
-	return []key.Binding{k.Up, k.Down, k.Toggle, k.Apply, k.Quit}
-}
-
-// FullHelp returns key bindings grouped for the expanded help view.
-func (k keyMap) FullHelp() [][]key.Binding {
-	return [][]key.Binding{
-		{k.Up, k.Down, k.Expand, k.Collapse},
-		{k.Toggle, k.All, k.None, k.Group},
-		{k.Apply, k.Remove, k.SwitchV, k.Settings},
-		{k.Delete, k.Quit},
-	}
-}
-
 var keys = keyMap{
 	Up: key.NewBinding(
 		key.WithKeys("up", "k"),
@@ -44,7 +33,7 @@ var keys = keyMap{
 		key.WithHelp("j/↓", "down"),
 	),
 	Toggle: key.NewBinding(
-		key.WithKeys(" "),
+		key.WithKeys("space"),
 		key.WithHelp("space", "toggle"),
 	),
 	All: key.NewBinding(
@@ -98,7 +87,11 @@ var keys = keyMap{
 type scanKeyMap struct{ keyMap }
 
 func (k scanKeyMap) ShortHelp() []key.Binding {
-	return []key.Binding{k.Up, k.Down, k.Toggle, k.Apply, k.SwitchV, k.Settings, k.Quit}
+	return []key.Binding{
+		key.NewBinding(key.WithKeys(slices.Concat(k.Up.Keys(), k.Down.Keys())...), key.WithHelp("↑/↓", "move")),
+		key.NewBinding(key.WithKeys(slices.Concat(k.Collapse.Keys(), k.Expand.Keys())...), key.WithHelp("←/→", "tree")),
+		k.Toggle, k.Apply, k.Remove, k.Group, k.SwitchV, k.Settings, k.Quit,
+	}
 }
 
 func (k scanKeyMap) FullHelp() [][]key.Binding {
@@ -113,10 +106,11 @@ func (k scanKeyMap) FullHelp() [][]key.Binding {
 type exclusionsKeyMap struct{ keyMap }
 
 func (k exclusionsKeyMap) ShortHelp() []key.Binding {
-	return []key.Binding{k.Up, k.Down, k.SwitchV, k.Settings, k.Quit}
+	return slices.Concat(k.FullHelp()...)
 }
 
 func (k exclusionsKeyMap) FullHelp() [][]key.Binding {
+	k.SwitchV.SetHelp("e", "scan")
 	return [][]key.Binding{
 		{k.Up, k.Down},
 		{k.SwitchV, k.Settings, k.Quit},
@@ -126,10 +120,13 @@ func (k exclusionsKeyMap) FullHelp() [][]key.Binding {
 type settingsKeyMap struct{ keyMap }
 
 func (k settingsKeyMap) ShortHelp() []key.Binding {
-	return []key.Binding{k.Up, k.Down, k.Toggle, k.Apply, k.Delete, k.Settings, k.Quit}
+	return slices.Concat(k.FullHelp()...)
 }
 
 func (k settingsKeyMap) FullHelp() [][]key.Binding {
+	k.Apply.SetHelp("enter", "edit")
+	k.Settings.SetKeys("s", "esc")
+	k.Settings.SetHelp("s/esc", "scan")
 	return [][]key.Binding{
 		{k.Up, k.Down},
 		{k.Toggle, k.Apply, k.Delete},
@@ -141,8 +138,8 @@ type settingsEditKeyMap struct{}
 
 func (k settingsEditKeyMap) ShortHelp() []key.Binding {
 	return []key.Binding{
-		key.NewBinding(key.WithHelp("enter", "confirm")),
-		key.NewBinding(key.WithHelp("esc", "cancel")),
+		key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "confirm")),
+		key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "cancel")),
 	}
 }
 
