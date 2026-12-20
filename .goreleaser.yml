@@ -29,6 +29,12 @@ homebrew_casks:
     homepage: https://github.com/ryanwersal/nepenthe
     description: Selective forgetfulness for macOS Time Machine
     license: Apache-2.0
+    hooks:
+      post:
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-d", "com.apple.quarantine", "nepenthe"], chdir: ".", must_succeed: false
+          end
     repository:
       owner: ryanwersal
       name: homebrew-tools
