@@ -12,60 +12,26 @@ import (
 	"github.com/ryanwersal/nepenthe/internal/config"
 )
 
-func TestCheckCategoryConsentNonInteractive(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	input, err := os.CreateTemp(t.TempDir(), "stdin")
-	if err != nil {
-		t.Fatal(err)
-	}
-	stdin := os.Stdin
-	os.Stdin = input
-	t.Cleanup(func() {
-		os.Stdin = stdin
-		_ = input.Close()
-	})
-
-	var out strings.Builder
-	for _, tc := range []struct {
-		category string
-		saved    map[string]bool
-		want     bool
-	}{
-		{"dependencies", nil, true},
-		{"containers", nil, false},
-		{"containers", map[string]bool{"containers": true}, true},
-		{"dev-caches", map[string]bool{"dev-caches": false}, false},
-	} {
-		cfg := config.Config{Consent: config.Consent{Categories: tc.saved}}
-		got, err := CheckCategoryConsent(t.Context(), tc.category, cfg, &out)
-		if err != nil || got != tc.want {
-			t.Errorf("%s with %v: got %v, %v", tc.category, tc.saved, got, err)
+func TestAskWithoutTerminal(t *testing.T) {
+	for _, category := range []string{"containers", "dev-caches"} {
+		var out strings.Builder
+		ok, err := Ask(t.Context(), category, strings.NewReader("y"), &out)
+		if err != nil || ok || out.Len() != 0 {
+			t.Fatalf("%s: accepted=%v, output=%q, err=%v", category, ok, out.String(), err)
 		}
-	}
-	if out.Len() != 0 {
-		t.Errorf("unexpected prompt %q", out.String())
-	}
-	cfg, err := config.Load()
-	if err != nil || len(cfg.Consent.Categories) != 0 {
-		t.Fatalf("non-interactive decision persisted: %+v, %v", cfg.Consent, err)
 	}
 }
 
 func TestPromptRemembersChoice(t *testing.T) {
 	for _, key := range []byte{'Y', 'n', '\r'} {
 		t.Setenv("HOME", t.TempDir())
-		calls := 0
-		for range 2 {
-			answer, err := prompt("containers", "Docker", io.Discard, func() (byte, error) {
-				calls++
-				return key, nil
-			})
-			if err != nil || answer != (key == 'Y') {
-				t.Fatalf("key %q: got %v, %v", key, answer, err)
-			}
+		answer, err := prompt("containers", "Docker", io.Discard, func() (byte, error) { return key, nil })
+		if err != nil || answer != (key == 'Y') {
+			t.Fatalf("key %q: got %v, %v", key, answer, err)
 		}
-		if calls != 1 {
-			t.Errorf("prompted %d times for key %q", calls, key)
+		cfg, err := config.Load()
+		if saved, ok := cfg.Consent.Categories["containers"]; err != nil || !ok || saved != answer {
+			t.Fatalf("saved choice: %v, %v", cfg.Consent, err)
 		}
 	}
 }

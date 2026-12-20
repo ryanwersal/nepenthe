@@ -50,7 +50,6 @@ func TestScanSelectionAndMeasurement(t *testing.T) {
 	m.cfg.Consent.Categories = map[string]bool{"containers": false}
 	m = scanned(m,
 		scanner.ScanResult{Path: "/a", Category: scanner.CategoryDependencies},
-		scanner.ScanResult{Path: "/a/", Category: scanner.CategoryCustom},
 		scanner.ScanResult{Path: "/b", Category: scanner.CategoryOptional},
 		scanner.ScanResult{Path: "/c", Category: scanner.CategoryCustom},
 		scanner.ScanResult{Path: "/d", Category: scanner.CategoryDependencies, IsExcluded: true},

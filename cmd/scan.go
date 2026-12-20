@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"bufio"
-	"context"
 	"fmt"
 	"io"
 	"strings"
@@ -46,7 +45,7 @@ func (c *cli) runScan(cmd *cobra.Command, args []string) error {
 	}
 
 	found := len(results)
-	results, err = c.candidates(ctx, results, cfg, cmd.OutOrStdout())
+	results, err = c.candidates(cmd, results, cfg.Consent.Categories)
 	if err != nil {
 		return err
 	}
@@ -106,9 +105,10 @@ func (c *cli) runScan(cmd *cobra.Command, args []string) error {
 	return saveChanges(st, applied, err)
 }
 
-func (c *cli) candidates(ctx context.Context, results []scanner.ScanResult, cfg config.Config, w io.Writer) ([]scanner.ScanResult, error) {
-	if cfg.Consent.Categories == nil {
-		cfg.Consent.Categories = make(map[string]bool)
+func (c *cli) candidates(cmd *cobra.Command, results []scanner.ScanResult, answers map[string]bool) ([]scanner.ScanResult, error) {
+	ctx := cmd.Context()
+	if answers == nil {
+		answers = make(map[string]bool)
 	}
 	candidates := results[:0]
 	for _, r := range results {
@@ -120,14 +120,14 @@ func (c *cli) candidates(ctx context.Context, results []scanner.ScanResult, cfg 
 		}
 		if !c.scanAcceptConsents && r.Category != scanner.CategoryDependencies && r.Category != scanner.CategoryCustom {
 			category := string(r.Category)
-			allowed, known := cfg.Consent.Categories[category]
+			allowed, known := answers[category]
 			if !known && !c.scanDryRun {
 				var err error
-				allowed, err = consent.CheckCategoryConsent(ctx, category, cfg, w)
+				allowed, err = consent.Ask(ctx, category, cmd.InOrStdin(), cmd.OutOrStdout())
 				if err != nil {
 					return nil, fmt.Errorf("checking consent for %s: %w", category, err)
 				}
-				cfg.Consent.Categories[category] = allowed
+				answers[category] = allowed
 			}
 			if !allowed && (known || !c.scanDryRun) {
 				continue

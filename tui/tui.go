@@ -3,7 +3,6 @@ package tui
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -52,7 +51,6 @@ type Model struct {
 	view            view
 	cfg             config.Config
 	scan            *job[scanner.ScanResult]
-	seen            map[string]bool
 	results         []scanner.ScanResult
 	selected        map[int]bool
 	cursor          int
@@ -69,7 +67,7 @@ type Model struct {
 	groupMode       GroupMode
 	treeRoot        *TreeNode
 	flatRows        []FlatRow
-	resultToNode    map[int]*TreeNode
+	resultToNode    []*TreeNode
 	listing         *job[[]SystemExclusion]
 	exclusions      []SystemExclusion
 	excCursor       int
@@ -114,10 +112,7 @@ func (m Model) Close() {
 func (m Model) quit(err error) (Model, tea.Cmd) {
 	m.err = err
 	m.session.cancel()
-	return m, func() tea.Msg {
-		m.Close()
-		return tea.Quit()
-	}
+	return m, tea.Quit
 }
 
 func New(parent context.Context) (Model, error) {
@@ -158,7 +153,6 @@ func (m *Model) resetScan() {
 		m.measure = nil
 	}
 	m.scan = newJob[scanner.ScanResult](m.session.ctx)
-	m.seen = make(map[string]bool)
 	m.results = nil
 	m.selected = make(map[int]bool)
 	m.measured = nil
@@ -185,10 +179,8 @@ func (m *Model) rebuildTree() {
 
 	if focus != nil {
 		focus = m.resultToNode[focus.ResultIdx]
-		for n := focus; n != nil; n = n.Parent {
-			if n.Parent != nil {
-				n.Parent.Expanded = true
-			}
+		for n := focus.Parent; n != nil; n = n.Parent {
+			n.Expanded = true
 		}
 	}
 	m.flattenAt(focus)
@@ -206,39 +198,16 @@ func (m *Model) flattenAt(focus *TreeNode) {
 }
 
 func (m Model) Init() tea.Cmd {
-	return tea.Batch(tea.RequestBackgroundColor,
-		m.spinner.Tick, m.startScan())
+	return tea.Batch(tea.RequestBackgroundColor, m.spinner.Tick, m.startScan())
 }
 
 func (m Model) startScan() tea.Cmd {
-	cfg := m.cfg
+	opts := m.cfg.ScanOptions()
+	opts.Categories = scanner.AllCategories
 	return m.scan.stream(func(ctx context.Context, emit func(scanner.ScanResult)) error {
-		scanner.ScanSentinelRules(ctx, scanner.WalkOptions{
-			Roots:   cfg.Roots,
-			Rules:   scanner.BuildSentinelRules(),
-			OnFound: emit,
-		})
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-
-		var custom []scanner.FixedPathRule
-		for _, cf := range cfg.CustomFixedPaths {
-			custom = append(custom, scanner.FixedPathRule{
-				Path: cf.Path, Ecosystem: cf.Ecosystem, Category: scanner.CategoryCustom,
-			})
-		}
-		fixed, err := scanner.ScanFixedPaths(ctx, scanner.AllCategories, custom)
-		if err != nil {
-			return fmt.Errorf("scanning fixed paths: %w", err)
-		}
-		for _, r := range fixed {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			emit(r)
-		}
-		return nil
+		opts.OnFound = emit
+		_, err := scanner.Scan(ctx, opts)
+		return err
 	})
 }
 
@@ -287,22 +256,17 @@ func (m Model) update(msg tea.Msg) (Model, tea.Cmd) {
 		}
 		if msg.next != nil {
 			r := msg.value
-			path := filepath.Clean(r.Path)
-			if r.Path != "" && !m.seen[path] {
-				m.seen[path] = true
-				idx := len(m.results)
-				m.results = append(m.results, r)
-				enabled := r.Category == scanner.CategoryCustom || config.CategoryEnabled(m.cfg, string(r.Category))
-				consent, answered := m.cfg.Consent.Categories[string(r.Category)]
-				if !r.IsExcluded && enabled && (!answered || consent) {
-					m.selected[idx] = true
-				}
+			idx := len(m.results)
+			m.results = append(m.results, r)
+			enabled := r.Category == scanner.CategoryCustom || config.CategoryEnabled(m.cfg, string(r.Category))
+			consent, answered := m.cfg.Consent.Categories[string(r.Category)]
+			if !r.IsExcluded && enabled && (!answered || consent) {
+				m.selected[idx] = true
 			}
 			return m, msg.next
 		}
 		m.scan.cancel()
 		m.scan = nil
-		m.seen = nil
 		if msg.err != nil {
 			return m.quit(msg.err)
 		}
@@ -330,7 +294,7 @@ func (m Model) update(msg tea.Msg) (Model, tea.Cmd) {
 				m.measured[v.Index] = true
 				m.results[v.Index].SizeBytes = v.SizeBytes
 				m.results[v.Index].FileCount = v.FileCount
-				updateNodeSize(m.resultToNode, v.Index, v.SizeBytes, v.FileCount)
+				m.resultToNode[v.Index].updateSize(v.SizeBytes, v.FileCount)
 			}
 			return m, msg.next
 		}

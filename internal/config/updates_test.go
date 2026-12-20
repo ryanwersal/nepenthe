@@ -27,10 +27,12 @@ func writeConfig(t *testing.T, data string) string {
 }
 
 func TestDisableLastCategoryAndSaveConsent(t *testing.T) {
-	writeConfig(t, `enabledCategories = ["containers"]
+	path := writeConfig(t, `enabledCategories = ["containers"]
 [[customFixedPaths]]
 path = "~/cache"
 description = "local build files"
+[schedule]
+intervalSeconds = 86400
 `)
 	if _, err := ToggleCategory("containers"); err != nil {
 		t.Fatal(err)
@@ -41,6 +43,9 @@ description = "local build files"
 	cfg, err := Load()
 	if err != nil {
 		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(path); err != nil || strings.Contains(string(data), "schedule") {
+		t.Errorf("expected current config schema, got %s, %v", data, err)
 	}
 	if len(cfg.EnabledCategories) != 0 {
 		t.Errorf("disabled categories were re-enabled: %v", cfg.EnabledCategories)
@@ -95,7 +100,6 @@ func TestInvalidConfigIsNotOverwritten(t *testing.T) {
 		`roots = [`, `roots = []`, `roots = ["relative"]`, `roots = ["/a\u0000b"]`,
 		`enabledCategories = ["typo"]`, `consent.categories.typo = true`,
 		`customFixedPaths = [{path = ""}]`, `customFixedPaths = [{path = "/"}]`,
-		`unrecognized = true`,
 	} {
 		t.Run(data, func(t *testing.T) {
 			path := writeConfig(t, data)

@@ -12,12 +12,12 @@ const (
 )
 
 var AllCategories = []Category{
-	CategoryCustom,
 	CategoryDependencies,
 	CategoryDevCaches,
 	CategoryContainers,
 	CategoryVMs,
 	CategoryOptional,
+	CategoryCustom, // Check built-in paths first to preserve category consent.
 }
 
 var CategoryLabel = map[Category]string{
@@ -39,21 +39,20 @@ type ScanResult struct {
 	FileCount  int64
 }
 
-type SentinelRule struct {
+type sentinelRule struct {
 	Directory string
 	Sentinels []string
 	Ecosystem string
 }
 
-type FixedPathRule struct {
-	Path        string
-	Ecosystem   string
-	Description string
-	Category    Category
+type FixedPath struct {
+	Path      string
+	Ecosystem string
 }
 
-type WalkOptions struct {
-	Roots   []string
-	Rules   []SentinelRule
-	OnFound func(ScanResult)
+type Options struct {
+	Roots       []string
+	Categories  []Category
+	CustomPaths []FixedPath
+	OnFound     func(ScanResult)
 }

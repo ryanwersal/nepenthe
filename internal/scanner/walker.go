@@ -3,7 +3,6 @@ package scanner
 import (
 	"context"
 	"io"
-	"iter"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -15,131 +14,43 @@ import (
 	"github.com/ryanwersal/nepenthe/internal/tmutil"
 )
 
-func ScanSentinelRules(ctx context.Context, opts WalkOptions) []ScanResult {
-	if len(opts.Rules) == 0 || len(opts.Roots) == 0 {
-		return nil
-	}
-	return scanPaths(ctx, func(yield func(ScanResult) bool) {
-		walkSentinels(ctx, opts, yield)
-	}, opts.OnFound)
-}
-
-func walkSentinels(ctx context.Context, opts WalkOptions, yield func(ScanResult) bool) {
-	sentinels := make(map[string]bool)
-	targets := make(map[string]bool)
-	for _, rule := range opts.Rules {
-		targets[rule.Directory] = true
-		for _, name := range rule.Sentinels {
-			sentinels[name] = true
-		}
-	}
-
-	// Treat explicit roots as traversal boundaries so overlapping roots don't
-	// require keeping a visited set for the entire filesystem.
-	roots := make(map[string]bool)
-	var pending []string
-	for _, root := range opts.Roots {
-		if ctx.Err() != nil {
-			return
-		}
-		path := absolutePath(root)
-		if path != "" && !roots[path] {
-			roots[path] = true
-			pending = append(pending, path)
-		}
-	}
-
-	for len(pending) > 0 && ctx.Err() == nil {
-		dir := pending[len(pending)-1]
-		pending = pending[:len(pending)-1]
-		files := make(map[string]bool)
-		dirs := make(map[string]bool)
-		err := readDir(ctx, dir, func(entry os.DirEntry) {
-			name := entry.Name()
-			if entry.IsDir() {
-				if targets[name] {
-					dirs[name] = true
-				}
-				if !PruneDirs[name] {
-					child := filepath.Join(dir, name)
-					if !roots[child] {
-						pending = append(pending, child)
-					}
-				}
-			} else if entry.Type().IsRegular() && sentinels[name] {
-				files[name] = true
-			}
-		})
-		if err != nil || len(files) == 0 || len(dirs) == 0 {
-			continue
-		}
-
-		// Match only real sibling entries, in rule order, even on filesystems
-		// where looking up a different spelling would resolve to the same path.
-		for _, rule := range opts.Rules {
-			if !dirs[rule.Directory] {
-				continue
-			}
-			for _, name := range rule.Sentinels {
-				if files[name] {
-					if !yield(ScanResult{
-						Path:      filepath.Join(dir, rule.Directory),
-						Ecosystem: rule.Ecosystem,
-						Category:  CategoryDependencies,
-						Type:      "sticky",
-					}) {
-						return
-					}
-					delete(dirs, rule.Directory)
-					break
-				}
-			}
-		}
-	}
-}
-
-func ScanFixedPaths(ctx context.Context, enabledCategories []Category, customPaths []FixedPathRule) ([]ScanResult, error) {
+// Scan checks each directory once. OnFound receives matches serially in
+// completion order, while the returned slice is sorted by path.
+func Scan(ctx context.Context, opts Options) ([]ScanResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	categories, err := FixedPathCategories()
+	fixed, err := fixedPaths()
 	if err != nil {
 		return nil, err
 	}
-	results := scanPaths(ctx, func(yield func(ScanResult) bool) {
+	fixed[CategoryCustom] = opts.CustomPaths
+	candidates := func(yield func(ScanResult) bool) {
 		seen := make(map[string]bool)
-		visit := func(rules []FixedPathRule) bool {
-			for _, rule := range rules {
+		for _, cat := range AllCategories {
+			if cat != CategoryCustom && !slices.Contains(opts.Categories, cat) {
+				continue
+			}
+			for _, rule := range fixed[cat] {
 				if ctx.Err() != nil {
-					return false
+					return
 				}
 				path := absolutePath(rule.Path)
 				if path == "" || seen[path] {
 					continue
 				}
 				seen[path] = true
-				if !yield(ScanResult{
-					Path:      path,
-					Ecosystem: rule.Ecosystem,
-					Category:  rule.Category,
-					Type:      "sticky",
-				}) {
-					return false
+				if !yield(ScanResult{Path: path, Category: cat, Ecosystem: rule.Ecosystem, Type: "sticky"}) {
+					return
 				}
 			}
-			return true
 		}
-		for _, category := range enabledCategories {
-			if !visit(categories[category]) {
-				return
-			}
+		if slices.Contains(opts.Categories, CategoryDependencies) {
+			walkSentinels(ctx, opts.Roots, func(r ScanResult) bool {
+				return seen[r.Path] || yield(r)
+			})
 		}
-		visit(customPaths)
-	}, nil)
-	return results, ctx.Err()
-}
-
-func scanPaths(ctx context.Context, candidates iter.Seq[ScanResult], onFound func(ScanResult)) []ScanResult {
+	}
 	var results []ScanResult
 	limit := min(8, max(2, runtime.GOMAXPROCS(0)/2))
 	runWorkers(ctx, limit, candidates, func(r ScanResult) ScanResult {
@@ -162,12 +73,86 @@ func scanPaths(ctx context.Context, candidates iter.Seq[ScanResult], onFound fun
 			return
 		}
 		results = append(results, r)
-		if onFound != nil {
-			onFound(r)
+		if opts.OnFound != nil {
+			opts.OnFound(r)
 		}
 	})
 	slices.SortFunc(results, func(a, b ScanResult) int { return strings.Compare(a.Path, b.Path) })
-	return results
+	return results, ctx.Err()
+}
+
+func walkSentinels(ctx context.Context, rootsToScan []string, yield func(ScanResult) bool) {
+	sentinels := make(map[string]bool)
+	targets := make(map[string]bool)
+	for _, rule := range sentinelRules {
+		targets[rule.Directory] = true
+		for _, name := range rule.Sentinels {
+			sentinels[name] = true
+		}
+	}
+
+	// Treat explicit roots as traversal boundaries so overlapping roots don't
+	// require keeping a visited set for the entire filesystem.
+	roots := make(map[string]bool)
+	var pending []string
+	for _, root := range rootsToScan {
+		if ctx.Err() != nil {
+			return
+		}
+		path := absolutePath(root)
+		if path != "" && !roots[path] {
+			roots[path] = true
+			pending = append(pending, path)
+		}
+	}
+
+	for len(pending) > 0 && ctx.Err() == nil {
+		dir := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		files := make(map[string]bool)
+		dirs := make(map[string]bool)
+		err := readDir(ctx, dir, func(entry os.DirEntry) {
+			name := entry.Name()
+			if entry.IsDir() {
+				if targets[name] {
+					dirs[name] = true
+				}
+				if !pruneDirs[name] {
+					child := filepath.Join(dir, name)
+					if !roots[child] {
+						pending = append(pending, child)
+					}
+				}
+			} else if entry.Type().IsRegular() && sentinels[name] {
+				files[name] = true
+			}
+		})
+		if err != nil || len(files) == 0 || len(dirs) == 0 {
+			continue
+		}
+
+		// Match only real sibling entries, in rule order, even on filesystems
+		// where looking up a different spelling would resolve to the same path.
+		for _, rule := range sentinelRules {
+			if !dirs[rule.Directory] {
+				continue
+			}
+			for _, name := range rule.Sentinels {
+				if files[name] {
+					if !yield(ScanResult{
+						Path:      filepath.Join(dir, rule.Directory),
+						Ecosystem: rule.Ecosystem,
+						Category:  CategoryDependencies,
+						Type:      "sticky",
+					}) {
+						return
+					}
+					delete(dirs, rule.Directory)
+					break
+				}
+			}
+		}
+	}
 }
 
 func absolutePath(path string) string {

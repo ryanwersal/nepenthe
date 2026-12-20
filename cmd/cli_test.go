@@ -148,6 +148,22 @@ ecosystem = "Example"
 	assertAbsent(t, filepath.Join(home, "mutations"))
 }
 
+func TestScanHonorsSavedConsentWithoutTerminal(t *testing.T) {
+	home := setupCLI(t)
+	makeDir(t, filepath.Join(home, "Library/Developer/Xcode/DerivedData"))
+	docker := makeDir(t, filepath.Join(home, ".docker"))
+	dir := makeDir(t, filepath.Join(home, ".config/nepenthe"))
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte("[consent.categories]\ncontainers = true\ndev-caches = false\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := runCLI(t.Context(), "", "scan"); err != nil {
+		t.Fatal(err)
+	}
+	if got := loadState(t); len(got.Exclusions) != 1 || got.Exclusions[0].Path != docker {
+		t.Fatalf("tracked: %+v", got.Exclusions)
+	}
+}
+
 func TestScanPartialFailureTracksOnlySuccessfulAdds(t *testing.T) {
 	home := setupCLI(t)
 	ok := project(t, home, "ok")

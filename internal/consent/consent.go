@@ -18,28 +18,26 @@ var categoryLabels = map[string]string{
 	"containers": "Docker containers and images",
 }
 
-func CheckCategoryConsent(ctx context.Context, category string, cfg config.Config, w io.Writer) (bool, error) {
+func Ask(ctx context.Context, category string, in io.Reader, w io.Writer) (bool, error) {
 	label, needsConsent := categoryLabels[category]
 	if !needsConsent {
 		return true, nil
 	}
-	if answer, ok := cfg.Consent.Categories[category]; ok {
-		return answer, nil
-	}
-	if !term.IsTerminal(int(os.Stdin.Fd())) {
+	file, ok := in.(*os.File)
+	if !ok || !term.IsTerminal(int(file.Fd())) {
 		return false, nil
 	}
-	return prompt(category, label, w, func() (byte, error) { return readKey(ctx) })
+	return prompt(category, label, w, func() (byte, error) { return readKey(ctx, file) })
 }
 
-func readKey(ctx context.Context) (byte, error) {
-	fd := int(os.Stdin.Fd())
+func readKey(ctx context.Context, file *os.File) (byte, error) {
+	fd := int(file.Fd())
 	oldState, err := term.MakeRaw(fd)
 	if err != nil {
 		return 0, fmt.Errorf("entering raw mode: %w", err)
 	}
 	var key [1]byte
-	readErr := ReadResponse(ctx, os.Stdin, func(r io.Reader) error {
+	readErr := ReadResponse(ctx, file, func(r io.Reader) error {
 		_, err := io.ReadFull(r, key[:])
 		return err
 	})
@@ -50,15 +48,6 @@ func readKey(ctx context.Context) (byte, error) {
 }
 
 func prompt(category, label string, w io.Writer, read func() (byte, error)) (bool, error) {
-	// A previous result in this scan may have prompted since cfg was loaded.
-	cfg, err := config.Load()
-	if err != nil {
-		return false, err
-	}
-	if answer, ok := cfg.Consent.Categories[category]; ok {
-		return answer, nil
-	}
-
 	if _, err := fmt.Fprintf(w, "%s: %s\nExclude these paths? [y/N] ", category, label); err != nil {
 		return false, fmt.Errorf("writing consent prompt: %w", err)
 	}

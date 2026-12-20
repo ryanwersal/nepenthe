@@ -85,13 +85,16 @@ func TestScanSentinelRulesDeduplicatesBeforeCheckingStatus(t *testing.T) {
 	makeDir(t, filepath.Join(venv, "node_modules"))
 
 	var found []ScanResult
-	got := ScanSentinelRules(t.Context(), WalkOptions{
-		Roots: []string{root, project, root + "/.", project + "/"},
-		Rules: BuildSentinelRules(),
+	got, err := Scan(t.Context(), Options{
+		Roots:      []string{root, project, root + "/.", project + "/"},
+		Categories: []Category{CategoryDependencies},
 		OnFound: func(r ScanResult) {
 			found = append(found, r)
 		},
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	want := []ScanResult{
 		{Path: venv, Ecosystem: "Python", Category: CategoryDependencies, Type: "sticky"},
 		{Path: vendor, Ecosystem: "Ruby (Bundler)", Category: CategoryDependencies, Type: "sticky", IsExcluded: true},
@@ -127,14 +130,14 @@ func TestScanSentinelRulesRequiresRealSiblingsAndKnownStatus(t *testing.T) {
 			makeFile(t, filepath.Join(dir, "package.json"))
 		}
 	}
-	got := ScanSentinelRules(t.Context(), WalkOptions{
-		Roots: []string{root, link + "/", "", filepath.Join(root, "missing")},
-		Rules: append(BuildSentinelRules(),
-			SentinelRule{Directory: "..", Sentinels: []string{"package.json"}},
-			SentinelRule{Directory: "alias/node_modules", Sentinels: []string{"package.json"}},
-		),
-		OnFound: func(r ScanResult) { t.Errorf("unexpected callback for %+v", r) },
+	got, err := Scan(t.Context(), Options{
+		Roots:      []string{root, link + "/", "", filepath.Join(root, "missing")},
+		Categories: []Category{CategoryDependencies},
+		OnFound:    func(r ScanResult) { t.Errorf("unexpected callback for %+v", r) },
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(got) != 0 {
 		t.Errorf("unexpected results: %+v", got)
 	}
@@ -146,20 +149,26 @@ func TestScanFixedPaths(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	docker := makeDir(t, filepath.Join(home, ".docker"))
-	custom := makeDir(t, filepath.Join(home, "excluded", "cache"))
+	project := makeDir(t, filepath.Join(home, "excluded"))
+	makeFile(t, filepath.Join(project, "package.json"))
+	custom := makeDir(t, filepath.Join(project, "node_modules"))
 	unknown := makeDir(t, filepath.Join(home, "unknown", "cache"))
 	link := filepath.Join(home, "link")
 	makeLink(t, custom, link)
 	file := filepath.Join(home, "file")
 	makeFile(t, file)
-	got, err := ScanFixedPaths(t.Context(), []Category{CategoryContainers, CategoryContainers}, []FixedPathRule{
-		{Path: docker + "/.", Category: CategoryCustom},
-		{Path: custom, Ecosystem: "Local", Category: CategoryCustom},
-		{Path: custom + "/"},
-		{Path: unknown},
-		{Path: link + "/"},
-		{Path: file},
-		{Path: ""},
+	got, err := Scan(t.Context(), Options{
+		Roots:      []string{project},
+		Categories: []Category{CategoryCustom, CategoryDependencies, CategoryContainers},
+		CustomPaths: []FixedPath{
+			{Path: docker + "/."},
+			{Path: custom, Ecosystem: "Local"},
+			{Path: custom + "/"},
+			{Path: unknown},
+			{Path: link + "/"},
+			{Path: file},
+			{Path: ""},
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -183,22 +192,18 @@ func TestScanCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	var found []ScanResult
-	opts := WalkOptions{
-		Roots: []string{root},
-		Rules: BuildSentinelRules(),
+	opts := Options{
+		Roots:      []string{root},
+		Categories: []Category{CategoryDependencies},
 		OnFound: func(r ScanResult) {
 			found = append(found, r)
 			cancel()
 		},
 	}
-	if got := ScanSentinelRules(ctx, opts); len(found) != 1 || !slices.Equal(got, found) {
+	if got, err := Scan(ctx, opts); !errors.Is(err, context.Canceled) || len(found) != 1 || !slices.Equal(got, found) {
 		t.Fatalf("results = %+v, callbacks = %+v, want one completed match", got, found)
 	}
-	if got := ScanSentinelRules(ctx, opts); len(got) != 0 || len(found) != 1 {
+	if got, err := Scan(ctx, opts); !errors.Is(err, context.Canceled) || len(got) != 0 || len(found) != 1 {
 		t.Errorf("canceled scan produced results: %+v, callbacks: %+v", got, found)
-	}
-	got, err := ScanFixedPaths(ctx, nil, []FixedPathRule{{Path: root}})
-	if !errors.Is(err, context.Canceled) || len(got) != 0 {
-		t.Errorf("canceled fixed scan = (%+v, %v)", got, err)
 	}
 }

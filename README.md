@@ -46,6 +46,8 @@ nepenthe scan
 
 Run `nepenthe --help` for the full command reference.
 
+Nepenthe reads settings from `~/.config/nepenthe/config.toml`. Older keys such as `[schedule]` are ignored. Saving settings or a consent decision rewrites the file with only the current settings.
+
 ## Development
 
 ```sh

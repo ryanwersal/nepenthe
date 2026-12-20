@@ -13,11 +13,10 @@ func runTUI(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer m.Close()
 	p := tea.NewProgram(m, tea.WithContext(ctx))
 	finalModel, err := p.Run()
+	m.Close()
 	if err != nil {
-		m.Close()
 		return errors.Join(err, m.Err())
 	}
 	if fm, ok := finalModel.(tui.Model); ok {

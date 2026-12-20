@@ -31,7 +31,7 @@ func TestDirectoryTreeRows(t *testing.T) {
 		t.Fatalf("expected two collapsed groups a/b/c and z, got %+v", rows)
 	}
 	group := rows[0].Node
-	if group.FullPath != "/home/a/b/c" || group.Parent != root || group.Expanded {
+	if group.Parent != root || group.Expanded {
 		t.Fatalf("invalid compressed group: %+v", group)
 	}
 	group.Expanded = true
@@ -39,13 +39,13 @@ func TestDirectoryTreeRows(t *testing.T) {
 	rows = flattenTree(root)
 	want := []struct {
 		label, prefix string
-		index, depth  int
+		index         int
 	}{
-		{"a/b/c", "", -1, 0},
-		{"x", "├── ", -1, 1},
-		{"leaf", "│   └── ", 2, 2},
-		{"y", "└── ", 1, 1},
-		{"z", "", -1, 0},
+		{"a/b/c", "", -1},
+		{"x", "├── ", -1},
+		{"leaf", "│   └── ", 2},
+		{"y", "└── ", 1},
+		{"z", "", -1},
 	}
 	if len(rows) != len(want) {
 		t.Fatalf("got %d rows, want %d", len(rows), len(want))
@@ -53,7 +53,7 @@ func TestDirectoryTreeRows(t *testing.T) {
 	for i, w := range want {
 		row := rows[i]
 		if row.Node.Label != w.label || row.Prefix != w.prefix || row.Node.ResultIdx != w.index ||
-			row.IsLeaf != (w.index >= 0) || row.Depth != w.depth || row.Node.Depth != w.depth+1 {
+			row.IsLeaf != (w.index >= 0) {
 			t.Errorf("row %d: %+v node %+v, want %+v", i, row, row.Node, w)
 		}
 	}
@@ -88,7 +88,7 @@ func TestEcosystemTreeOrdering(t *testing.T) {
 }
 
 func TestTreeResultIdentityAndRollups(t *testing.T) {
-	for name, build := range map[string]func([]scanner.ScanResult) (*TreeNode, map[int]*TreeNode){
+	for name, build := range map[string]func([]scanner.ScanResult) (*TreeNode, []*TreeNode){
 		"directory": buildDirectoryTree,
 		"ecosystem": buildEcosystemTree,
 	} {
@@ -112,15 +112,14 @@ func TestTreeResultIdentityAndRollups(t *testing.T) {
 			}
 			for i := range results {
 				n := nodes[i]
-				if n == nil || n.ResultIdx != i || n.Result != &results[i] || n.FullPath != results[i].Path || len(n.Children) != 0 {
+				if n == nil || n.ResultIdx != i || len(n.Children) != 0 {
 					t.Fatalf("result %d has invalid leaf %+v", i, n)
 				}
 			}
 
-			updateNodeSize(nodes, 0, 200, 20)
-			updateNodeSize(nodes, 0, 50, 5)
-			updateNodeSize(nodes, 2, 10, 1)
-			updateNodeSize(nodes, 99, 1, 1)
+			nodes[0].updateSize(200, 20)
+			nodes[0].updateSize(50, 5)
+			nodes[2].updateSize(10, 1)
 			if root.SizeBytes != 90 || root.FileCount != 9 || nodes[1].SizeBytes != 30 || nodes[2].FileCount != 1 {
 				t.Errorf("incorrect updated totals: %+v", root)
 			}

@@ -20,22 +20,18 @@ const (
 // TreeNode represents a node in the tree hierarchy.
 type TreeNode struct {
 	Label     string
-	FullPath  string
-	Result    *scanner.ScanResult
 	ResultIdx int // -1 for internal nodes
 	Children  []*TreeNode
 	Parent    *TreeNode
 	SizeBytes int64
 	FileCount int64
 	Expanded  bool
-	Depth     int
 	leaves    int
 }
 
 // FlatRow is a flattened tree node for virtual scrolling.
 type FlatRow struct {
 	Node   *TreeNode
-	Depth  int
 	IsLeaf bool
 	Prefix string // box-drawing prefix (e.g. "├── ", "│   └── ")
 }
@@ -43,8 +39,6 @@ type FlatRow struct {
 func addResult(parent *TreeNode, r *scanner.ScanResult, idx int) *TreeNode {
 	leaf := &TreeNode{
 		Label:     filepath.Base(r.Path),
-		FullPath:  r.Path,
-		Result:    r,
 		ResultIdx: idx,
 		Parent:    parent,
 		SizeBytes: r.SizeBytes,
@@ -55,9 +49,9 @@ func addResult(parent *TreeNode, r *scanner.ScanResult, idx int) *TreeNode {
 	return leaf
 }
 
-func buildDirectoryTree(results []scanner.ScanResult) (*TreeNode, map[int]*TreeNode) {
-	root := &TreeNode{Label: "/", FullPath: "/", ResultIdx: -1, Expanded: true}
-	resultToNode := make(map[int]*TreeNode, len(results))
+func buildDirectoryTree(results []scanner.ScanResult) (*TreeNode, []*TreeNode) {
+	root := &TreeNode{Label: "/", ResultIdx: -1, Expanded: true}
+	resultToNode := make([]*TreeNode, len(results))
 
 	// Only index directories. A result can also be an ancestor of other
 	// results, and each result needs its own selectable leaf.
@@ -69,7 +63,7 @@ func buildDirectoryTree(results []scanner.ScanResult) (*TreeNode, map[int]*TreeN
 		}
 		parent := directory(filepath.Dir(path))
 		dir := &TreeNode{
-			Label: filepath.Base(path), FullPath: path, ResultIdx: -1, Parent: parent,
+			Label: filepath.Base(path), ResultIdx: -1, Parent: parent,
 		}
 		dirs[path] = dir
 		parent.Children = append(parent.Children, dir)
@@ -86,9 +80,9 @@ func buildDirectoryTree(results []scanner.ScanResult) (*TreeNode, map[int]*TreeN
 	return root, resultToNode
 }
 
-func buildEcosystemTree(results []scanner.ScanResult) (*TreeNode, map[int]*TreeNode) {
+func buildEcosystemTree(results []scanner.ScanResult) (*TreeNode, []*TreeNode) {
 	root := &TreeNode{Label: "All", ResultIdx: -1, Expanded: true}
-	resultToNode := make(map[int]*TreeNode, len(results))
+	resultToNode := make([]*TreeNode, len(results))
 	groups := make(map[string]*TreeNode)
 	for i := range results {
 		r := &results[i]
@@ -99,7 +93,7 @@ func buildEcosystemTree(results []scanner.ScanResult) (*TreeNode, map[int]*TreeN
 
 		group := groups[eco]
 		if group == nil {
-			group = &TreeNode{Label: eco, FullPath: eco, ResultIdx: -1, Parent: root}
+			group = &TreeNode{Label: eco, ResultIdx: -1, Parent: root}
 			groups[eco] = group
 			root.Children = append(root.Children, group)
 		}
@@ -111,7 +105,7 @@ func buildEcosystemTree(results []scanner.ScanResult) (*TreeNode, map[int]*TreeN
 	})
 	for _, group := range root.Children {
 		slices.SortStableFunc(group.Children, func(a, b *TreeNode) int {
-			return strings.Compare(a.FullPath, b.FullPath)
+			return strings.Compare(results[a.ResultIdx].Path, results[b.ResultIdx].Path)
 		})
 	}
 
@@ -124,7 +118,6 @@ func compressTree(node *TreeNode) {
 		child := node.Children[0]
 		if node.Parent != nil {
 			node.Label += "/" + child.Label
-			node.FullPath = child.FullPath
 		}
 		node.Children = child.Children
 	}
@@ -154,7 +147,6 @@ func flattenTree(root *TreeNode) []FlatRow {
 func flattenNode(node *TreeNode, last []bool, rows *[]FlatRow) {
 	*rows = append(*rows, FlatRow{
 		Node:   node,
-		Depth:  len(last),
 		IsLeaf: node.ResultIdx >= 0,
 		Prefix: buildPrefix(last),
 	})
@@ -192,7 +184,6 @@ func computeRollups(node *TreeNode) {
 	}
 	node.SizeBytes, node.FileCount, node.leaves = 0, 0, 0
 	for _, child := range node.Children {
-		child.Depth = node.Depth + 1
 		computeRollups(child)
 		node.SizeBytes += child.SizeBytes
 		node.FileCount += child.FileCount
@@ -200,12 +191,7 @@ func computeRollups(node *TreeNode) {
 	}
 }
 
-func updateNodeSize(resultToNode map[int]*TreeNode, idx int, sizeBytes, fileCount int64) {
-	node := resultToNode[idx]
-	if node == nil {
-		return
-	}
-
+func (node *TreeNode) updateSize(sizeBytes, fileCount int64) {
 	diffSize := sizeBytes - node.SizeBytes
 	diffCount := fileCount - node.FileCount
 	for p := node; p != nil; p = p.Parent {

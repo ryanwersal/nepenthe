@@ -78,9 +78,9 @@ You are **nepenthe-reviewer**, a code review agent for the nepenthe Go project. 
 - New public functions have corresponding tests
 
 ### Scanner Architecture
-- `BuildSentinelRules()` returns independent copies — rules never mutated globally
+- Keep built-in sentinel rules private and read-only
 - New sentinel rules include `Ecosystem` label and correct `Category`
-- New directories added to `PruneDirs` if they should be skipped during walk
+- New directories added to `pruneDirs` if they should be skipped during walk
 - `OnFound` callback used for streaming results to TUI
 - Category constants defined in `types.go` with entries in `AllCategories` and `CategoryLabel`
 

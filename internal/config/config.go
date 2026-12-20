@@ -69,12 +69,8 @@ func load(path string) (Config, error) {
 	}
 
 	// Decode over defaults so an explicit enabledCategories = [] stays empty.
-	meta, err := toml.Decode(string(data), &cfg)
-	if err != nil {
+	if err := toml.Unmarshal(data, &cfg); err != nil {
 		return Config{}, fmt.Errorf("decoding %s: %w", path, err)
-	}
-	if unknown := meta.Undecoded(); len(unknown) > 0 {
-		return Config{}, fmt.Errorf("unknown key %q in %s", unknown[0], path)
 	}
 	if err := cfg.normalize(); err != nil {
 		return Config{}, fmt.Errorf("invalid %s: %w", path, err)
@@ -240,4 +236,15 @@ func RemoveCustomFixedPath(path string) (Config, error) {
 		cfg.CustomFixedPaths = slices.DeleteFunc(cfg.CustomFixedPaths, func(p CustomFixedPath) bool { return p.Path == path })
 		return len(cfg.CustomFixedPaths) != n
 	})
+}
+
+func (cfg Config) ScanOptions() scanner.Options {
+	opts := scanner.Options{Roots: cfg.Roots}
+	for _, cat := range cfg.EnabledCategories {
+		opts.Categories = append(opts.Categories, scanner.Category(cat))
+	}
+	for _, custom := range cfg.CustomFixedPaths {
+		opts.CustomPaths = append(opts.CustomPaths, scanner.FixedPath{Path: custom.Path, Ecosystem: custom.Ecosystem})
+	}
+	return opts
 }
