@@ -5,20 +5,35 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
 
 jobs:
   test:
     runs-on: macos-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: jdx/mise-action@v4
+      - uses: ./.github/actions/setup
 
-      - name: Check go mod tidy
+      - name: Check Go modules
         run: |
-          go mod tidy
-          git diff --exit-code go.mod go.sum
+          go mod tidy -diff
+          go mod verify
 
       - run: mise run lint
 
-      - run: mise run test
+      - name: Test with race detection and coverage
+        env:
+          GOFLAGS: -race -cover
+        run: mise run test
+
+      - name: Check release packaging
+        run: |
+          goreleaser check
+          goreleaser release --snapshot

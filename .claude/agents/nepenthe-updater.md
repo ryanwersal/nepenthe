@@ -60,7 +60,7 @@ Compile a summary of what can be updated before making any changes.
 ### Phase 4: Update CI Workflows
 
 1. Update GitHub Actions versions in `.github/workflows/ci.yml` and `.github/workflows/release.yml`.
-2. Only bump to the latest stable major version tags (e.g., `@v4` to `@v5`). Do not use SHA pinning unless specifically requested.
+2. Preserve action pins and update each full commit SHA and its release tag comment together. Verify each SHA against the upstream release.
 
 ### Phase 5: Modernize Code (Go Idiom Updates)
 
@@ -81,7 +81,7 @@ Be conservative: only modernize patterns you find in the actual code. Do not add
 1. Run `go build ./...` — must compile cleanly.
 2. Run `go vet ./...` — no issues.
 3. Run `golangci-lint run ./...` — no new lint issues.
-4. Run `go test ./...` — all tests pass.
+4. Run `go test -race ./...` — all tests pass.
 5. If any step fails, fix the issue before proceeding.
 
 ### Phase 7: Summary Report

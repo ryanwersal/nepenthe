@@ -5,6 +5,8 @@ updates:
     schedule:
       interval: daily
   - package-ecosystem: github-actions
-    directory: /
+    directories:
+      - /
+      - /.github/actions/setup
     schedule:
       interval: daily

@@ -42,7 +42,7 @@ Issues affecting correctness, maintainability, or deviating from established pro
 If none, write "None found."
 
 ### Suggestions (consider)
-Style improvements, Go 1.26 modernization opportunities, minor optimizations, DRY improvements.
+Style improvements, Go modernization opportunities, minor optimizations, DRY improvements.
 If none, write "None found."
 
 ### Positive (good patterns)

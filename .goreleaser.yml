@@ -8,6 +8,9 @@ builds:
     goarch:
       - amd64
       - arm64
+    flags:
+      - -mod=readonly
+      - -trimpath
     ldflags:
       - -s -w
       - -X github.com/ryanwersal/nepenthe/cmd.version={{.Version}}
@@ -26,15 +29,6 @@ homebrew_casks:
     homepage: https://github.com/ryanwersal/nepenthe
     description: Selective forgetfulness for macOS Time Machine
     license: Apache-2.0
-    # Strip Gatekeeper quarantine from the unsigned binary so it runs on
-    # first launch without "cannot be opened because the developer cannot
-    # be verified".
-    hooks:
-      post:
-        install: |
-          if OS.mac?
-            system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{staged_path}/nepenthe"]
-          end
     repository:
       owner: ryanwersal
       name: homebrew-tools

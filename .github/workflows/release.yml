@@ -6,22 +6,32 @@ on:
       - "v*"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  verify:
+    if: ${{ !github.event.deleted }}
+    uses: ./.github/workflows/ci.yml
+
   release:
+    needs: verify
+    permissions:
+      contents: write
     runs-on: macos-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
-      - uses: jdx/mise-action@v4
+      - uses: ./.github/actions/setup
 
-      - uses: goreleaser/goreleaser-action@v7
-        with:
-          version: "~> v2"
-          args: release --clean
+      - name: Publish GitHub release and Homebrew cask
         env:
+          GORELEASER_CURRENT_TAG: ${{ github.ref_name }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HOMEBREW_TAP_GITHUB_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
+        run: |
+          : "${HOMEBREW_TAP_GITHUB_TOKEN:?Missing Homebrew tap token}"
+          goreleaser release --clean
