@@ -207,3 +207,37 @@ func TestScanCancellation(t *testing.T) {
 		t.Errorf("canceled scan produced results: %+v, callbacks: %+v", got, found)
 	}
 }
+
+func TestScanStopsAtDependencyDirectories(t *testing.T) {
+	checkCalls := fakeTMUtil(t)
+	root := t.TempDir()
+	makeFile(t, filepath.Join(root, "package.json"))
+	makeFile(t, filepath.Join(root, "build.gradle"))
+	makeFile(t, filepath.Join(root, "setup.py"))
+	nested := makeDir(t, filepath.Join(t.TempDir(), "node_modules", "pkg"))
+	makeFile(t, filepath.Join(nested, "package.json"))
+	makeDir(t, filepath.Join(nested, "node_modules"))
+	roots := []string{nested, root}
+	var want []string
+	for _, name := range []string{"node_modules", "build", "dist"} {
+		parent := filepath.Join(root, name)
+		want = append(want, parent)
+		pkg := makeDir(t, filepath.Join(parent, "pkg"))
+		makeFile(t, filepath.Join(pkg, "package.json"))
+		makeDir(t, filepath.Join(pkg, "node_modules"))
+		roots = append(roots, pkg)
+	}
+	for _, name := range []string{"node_modules-backup", "build", "dist"} {
+		project := makeDir(t, filepath.Join(root, "source", name))
+		makeFile(t, filepath.Join(project, "package.json"))
+		want = append(want, makeDir(t, filepath.Join(project, "node_modules")))
+	}
+	_, err := Scan(t.Context(), Options{
+		Roots:      roots,
+		Categories: []Category{CategoryDependencies},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkCalls(want...)
+}

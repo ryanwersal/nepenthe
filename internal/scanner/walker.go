@@ -91,19 +91,27 @@ func walkSentinels(ctx context.Context, rootsToScan []string, yield func(ScanRes
 		}
 	}
 
-	// Treat explicit roots as traversal boundaries so overlapping roots don't
-	// require keeping a visited set for the entire filesystem.
+	// Start only at outermost roots so a nested root cannot bypass pruning.
 	roots := make(map[string]bool)
-	var pending []string
 	for _, root := range rootsToScan {
 		if ctx.Err() != nil {
 			return
 		}
-		path := absolutePath(root)
-		if path != "" && !roots[path] {
+		if path := absolutePath(root); path != "" {
 			roots[path] = true
-			pending = append(pending, path)
 		}
+	}
+	var pending []string
+nextRoot:
+	for path := range roots {
+		for dir := path; dir != "/"; {
+			parent := filepath.Dir(dir)
+			if pruneDirs[filepath.Base(dir)] || roots[parent] {
+				continue nextRoot
+			}
+			dir = parent
+		}
+		pending = append(pending, path)
 	}
 
 	for len(pending) > 0 && ctx.Err() == nil {
@@ -114,20 +122,17 @@ func walkSentinels(ctx context.Context, rootsToScan []string, yield func(ScanRes
 		err := readDir(ctx, dir, func(entry os.DirEntry) {
 			name := entry.Name()
 			if entry.IsDir() {
-				if targets[name] {
+				switch {
+				case targets[name]:
 					dirs[name] = true
-				}
-				if !pruneDirs[name] {
-					child := filepath.Join(dir, name)
-					if !roots[child] {
-						pending = append(pending, child)
-					}
+				case !pruneDirs[name]:
+					pending = append(pending, filepath.Join(dir, name))
 				}
 			} else if entry.Type().IsRegular() && sentinels[name] {
 				files[name] = true
 			}
 		})
-		if err != nil || len(files) == 0 || len(dirs) == 0 {
+		if err != nil || len(dirs) == 0 {
 			continue
 		}
 
@@ -150,6 +155,12 @@ func walkSentinels(ctx context.Context, rootsToScan []string, yield func(ScanRes
 					delete(dirs, rule.Directory)
 					break
 				}
+			}
+		}
+		// Unmatched names like build and dist can contain real projects.
+		for name := range dirs {
+			if !pruneDirs[name] {
+				pending = append(pending, filepath.Join(dir, name))
 			}
 		}
 	}
