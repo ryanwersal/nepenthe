@@ -1,11 +1,13 @@
 package consent
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 
+	"github.com/muesli/cancelreader"
 	"golang.org/x/term"
 
 	"github.com/ryanwersal/nepenthe/internal/config"
@@ -16,7 +18,7 @@ var categoryLabels = map[string]string{
 	"containers": "Docker containers and images",
 }
 
-func CheckCategoryConsent(category string, cfg config.Config, w io.Writer) (bool, error) {
+func CheckCategoryConsent(ctx context.Context, category string, cfg config.Config, w io.Writer) (bool, error) {
 	label, needsConsent := categoryLabels[category]
 	if !needsConsent {
 		return true, nil
@@ -27,21 +29,24 @@ func CheckCategoryConsent(category string, cfg config.Config, w io.Writer) (bool
 	if !term.IsTerminal(int(os.Stdin.Fd())) {
 		return false, nil
 	}
-	return prompt(category, label, w, readKey)
+	return prompt(category, label, w, func() (byte, error) { return readKey(ctx) })
 }
 
-func readKey() (byte, error) {
+func readKey(ctx context.Context) (byte, error) {
 	fd := int(os.Stdin.Fd())
 	oldState, err := term.MakeRaw(fd)
 	if err != nil {
 		return 0, fmt.Errorf("entering raw mode: %w", err)
 	}
-	var buf [1]byte
-	_, readErr := io.ReadFull(os.Stdin, buf[:])
+	var key [1]byte
+	readErr := ReadResponse(ctx, os.Stdin, func(r io.Reader) error {
+		_, err := io.ReadFull(r, key[:])
+		return err
+	})
 	if err := term.Restore(fd, oldState); err != nil {
 		return 0, errors.Join(readErr, fmt.Errorf("restoring terminal: %w", err))
 	}
-	return buf[0], readErr
+	return key[0], readErr
 }
 
 func prompt(category, label string, w io.Writer, read func() (byte, error)) (bool, error) {
@@ -84,4 +89,28 @@ func prompt(category, label string, w io.Writer, read func() (byte, error)) (boo
 		return false, fmt.Errorf("writing consent result: %w", err)
 	}
 	return answer, nil
+}
+
+// ReadResponse interrupts a pending terminal or pipe read without closing stdin.
+func ReadResponse(ctx context.Context, in io.Reader, read func(io.Reader) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	r, err := cancelreader.NewReader(in)
+	if err != nil {
+		return err
+	}
+	done := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		r.Cancel()
+		close(done)
+	})
+	err = read(r)
+	if !stop() {
+		<-done
+	}
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	return errors.Join(err, r.Close())
 }

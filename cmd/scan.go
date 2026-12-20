@@ -123,7 +123,7 @@ func (c *cli) candidates(ctx context.Context, results []scanner.ScanResult, cfg 
 			allowed, known := cfg.Consent.Categories[category]
 			if !known && !c.scanDryRun {
 				var err error
-				allowed, err = consent.CheckCategoryConsent(category, cfg, w)
+				allowed, err = consent.CheckCategoryConsent(ctx, category, cfg, w)
 				if err != nil {
 					return nil, fmt.Errorf("checking consent for %s: %w", category, err)
 				}

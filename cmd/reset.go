@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"strings"
 
+	"github.com/ryanwersal/nepenthe/internal/consent"
 	"github.com/ryanwersal/nepenthe/internal/state"
 	"github.com/ryanwersal/nepenthe/internal/tmutil"
 	"github.com/spf13/cobra"
@@ -117,25 +118,17 @@ func (c *cli) runReset(cmd *cobra.Command, args []string) error {
 }
 
 func confirmReset(ctx context.Context, in io.Reader) (bool, error) {
-	type response struct {
-		line string
-		err  error
+	var answer string
+	err := consent.ReadResponse(ctx, in, func(r io.Reader) error {
+		line, err := bufio.NewReader(r).ReadSlice('\n')
+		answer = strings.TrimSpace(string(line))
+		return err
+	})
+	if errors.Is(err, io.EOF) {
+		return false, nil
 	}
-	reply := make(chan response, 1)
-	go func() {
-		line, err := bufio.NewReader(in).ReadSlice('\n')
-		reply <- response{strings.TrimSpace(string(line)), err}
-	}()
-	select {
-	case <-ctx.Done():
-		return false, ctx.Err()
-	case r := <-reply:
-		if errors.Is(r.err, io.EOF) {
-			return false, nil
-		}
-		if r.err != nil {
-			return false, r.err
-		}
-		return strings.EqualFold(r.line, "y") || strings.EqualFold(r.line, "yes"), ctx.Err()
+	if err != nil {
+		return false, err
 	}
+	return strings.EqualFold(answer, "y") || strings.EqualFold(answer, "yes"), nil
 }
